@@ -52,6 +52,7 @@ test {
     _ = @import("end_to_end/subquery_test.zig");
     _ = @import("end_to_end/foreach_test.zig");
     _ = @import("end_to_end/shortest_paths_test.zig");
+    _ = @import("end_to_end/algorithms_test.zig");
     _ = @import("end_to_end/constraints_test.zig");
     _ = @import("end_to_end/indexes_test.zig");
     _ = @import("end_to_end/limits_test.zig");

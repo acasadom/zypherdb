@@ -333,6 +333,7 @@ machine.
 | `db.index.vector.queryNodes(index, k, vector)` | `node`, `score` | the `k` nodes of a [vector index](#vector-search) closest to `vector`, best first |
 | `db.index.vector.queryRelationships(index, k, vector)` | `relationship`, `score` | the same, for an index of relationships |
 | `db.awaitIndexes([seconds])` | nothing | waits until no [vector index](#vector-search) is being populated |
+| `algo.pageRank([options])` | `node`, `score` | the [PageRank](#graph-algorithms) of each node, in node-id order |
 
 Procedure names are case-sensitive, as in Neo4j. The `options` of a full-text query are a map with
 `skip` and `limit`, non-negative integers.
@@ -559,6 +560,32 @@ RETURN d.title, score
   numbers of the same length the same way, with no index. They return `null` if either is
   `null`, or under cosine if one is all zeros; lists of other lengths, empty lists, or elements
   that are not finite numbers are an error.
+
+## Graph algorithms
+
+Algorithms are procedures in the `algo` namespace. They read the graph where it is stored, inside
+the query's read transaction: they see one consistent snapshot, never block a writer, and need no
+copy of the graph (the memory they use is a few arrays with one slot per node). They only return
+rows; to keep a result, write it back with `SET`.
+
+```cypher
+CALL algo.pageRank({label: 'Person', type: 'KNOWS', iterations: 20, damping: 0.85})
+YIELD node, score
+RETURN node.name, score ORDER BY score DESC LIMIT 10
+```
+
+`algo.pageRank` takes one optional map:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `label` | every node | only nodes with this label take part |
+| `type` | every type | only relationships of this type count |
+| `iterations` | 20 | rounds to run, at least 1 |
+| `damping` | 0.85 | the damping factor, from 0 up to, not including, 1 |
+
+The scores add up to 1. A node with no outgoing relationships (among those that take part) shares
+its score equally among all the nodes. Parallel relationships each count. The rows come in node-id
+order; use `ORDER BY` to rank them. An unknown option, or one of the wrong type, is an error.
 
 ## EXPLAIN and PROFILE
 

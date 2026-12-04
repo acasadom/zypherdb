@@ -14,6 +14,7 @@ const fulltext = @import("../storage/fulltext.zig");
 const fulltext_search = @import("../storage/fulltext_search.zig");
 const vector_index = @import("../storage/vector_index.zig");
 const schema = @import("schema.zig");
+const algorithms = @import("algorithms.zig");
 
 const Executor = @import("Executor.zig");
 const ExecutionError = Executor.ExecutionError;
@@ -119,6 +120,7 @@ fn run(executor: *Executor, name: []const u8, arguments: []const Value, emit: Em
     if (std.mem.eql(u8, name, "db.index.fulltext.queryRelationships")) return queryIndex(executor, name, .relationships, arguments, emit);
     if (std.mem.eql(u8, name, "db.index.vector.queryNodes")) return queryVectorIndex(executor, name, .nodes, arguments, emit);
     if (std.mem.eql(u8, name, "db.index.vector.queryRelationships")) return queryVectorIndex(executor, name, .relationships, arguments, emit);
+    if (std.mem.eql(u8, name, "algo.pageRank")) return algorithms.pageRank(executor, arguments, emit);
     if (std.mem.eql(u8, name, "db.awaitIndexes")) {
         executor.fail(.invalid_expression, "db.awaitIndexes() runs on its own: CALL db.awaitIndexes([seconds]) as the whole query", .{});
         return error.InvalidExpression;
