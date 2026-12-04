@@ -121,7 +121,7 @@ the same flush as ZypherDB's `full`.
   The reason is its columnar storage, not parallelism: with one thread it is as fast. Kuzu also
   loads in bulk 4× faster. These are ZypherDB's known gaps (see `docs/guide/performance.md`).
 - On features, LatticeDB and SparrowDB have full-text search, and LatticeDB has vector search.
-  ZypherDB has had full-text search (BM25) since; it has no vector search yet.
+  ZypherDB has had full-text search (BM25) and vector search (HNSW) since.
 - GraphQLite: ZypherDB is 10–125,000× faster on transactional work and 6–17× on sorts, aggregates
   and returning rows. GraphQLite has graph algorithms (PageRank, Louvain, Dijkstra) and plain SQL
   access to the same SQLite file; ZypherDB has neither.
