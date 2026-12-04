@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Graph algorithms, starting with PageRank.** `CALL algo.pageRank({label, type, iterations,
+  damping}) YIELD node, score` returns the PageRank of each node, in node-id order. All four
+  options are optional: `label` and `type` limit the nodes and relationships that take part,
+  `iterations` defaults to 20 and `damping` to 0.85. The scores add up to 1; a node with no
+  outgoing relationships shares its score among all nodes. The algorithm reads the graph inside
+  the query's read transaction, so it sees one consistent snapshot and does not block writers;
+  it only returns rows, so keep a result with `SET`. See "Graph algorithms" in
+  `docs/guide/cypher.md`.
+
 ## 0.3.0 — 2026-11-21
 
 ### Added
