@@ -16,6 +16,12 @@
   component` groups the nodes that are joined by a path of relationships, ignoring their
   direction. Both options are optional and mean the same as in `algo.pageRank`. `component` is
   the smallest node id in the node's component. Rows come in node-id order.
+- **Shortest paths.** `CALL algo.dijkstra({source, target, weight, label, type, direction})
+  YIELD node, distance, path` finds the cheapest way from `source` (a node) to the other nodes.
+  `weight` names a relationship property with the cost of each relationship (not negative);
+  without it every relationship costs 1. `direction` is `'out'` (default), `'in'` or `'both'`.
+  Without `target` it returns every node that can be reached, with its `distance`; with `target`
+  it returns that node only, with the `path` to it.
 
 ## 0.3.0 — 2026-11-21
 

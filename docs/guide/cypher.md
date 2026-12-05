@@ -598,6 +598,30 @@ ignoring their direction. It takes one optional map with `label` and `type`, whi
 as in `algo.pageRank`. `component` is the smallest node id in the node's component, so a node
 alone in the graph is its own component. The rows come in node-id order.
 
+```cypher
+MATCH (a:City {name: 'Madrid'}), (b:City {name: 'Oslo'})
+CALL algo.dijkstra({source: a, target: b, weight: 'km', type: 'ROAD', direction: 'both'})
+YIELD node, distance, path
+RETURN distance, [n IN nodes(path) | n.name]
+```
+
+`algo.dijkstra` finds the cheapest way from `source` to other nodes. It takes one map:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `source` | required | the node to start from (a node, not an id) |
+| `target` | none | stop at this node and return only it, with its `path` |
+| `weight` | none | the relationship property that holds the cost; without it every relationship costs 1 |
+| `label` | every node | only nodes with this label take part |
+| `type` | every type | only relationships of this type are crossed |
+| `direction` | `'out'` | `'out'`, `'in'` or `'both'`: which way the search may cross a relationship |
+
+Without `target` there is one row per node that can be reached, the source included (distance 0),
+in node-id order, and `path` is `null`. With `target` there is one row, or none if the target
+cannot be reached. `distance` is an integer without `weight` and a float with it. A weight must be
+a number that is not negative: a relationship that has no such property, or has a negative or
+non-numeric one, is an error when the search reaches it.
+
 ## EXPLAIN and PROFILE
 
 `EXPLAIN query` returns the plan of the query without running it; `PROFILE query` runs the query
