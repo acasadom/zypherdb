@@ -28,6 +28,16 @@
   A relationship counts only if its other end takes part too, parallel relationships each count,
   and with `'both'` a relationship from a node to itself counts twice. Rows come in node-id
   order, and a node with no relationships has degree 0.
+- **Community detection.** `CALL algo.louvain({label, type, weight, resolution}) YIELD node,
+  community, modularity` and `CALL algo.leiden(...)` group the nodes that are tied more tightly
+  to each other than to the rest. Relationships count in both directions. All four options are
+  optional: `label` and `type` limit the nodes and relationships that take part, `weight` names
+  a relationship property with its weight (not negative; without it every relationship weighs
+  1), and `resolution` (default 1.0) gives smaller communities when raised. `community` is the
+  smallest node id in the node's community, and `modularity` is the modularity of the whole
+  result. Leiden guarantees that every community is connected; Louvain does not. Neither is
+  random: the same graph always gives the same result. Memory grows with the number of
+  relationships, since these algorithms keep a weighted copy of the adjacency.
 
 ## 0.3.0 — 2026-11-21
 

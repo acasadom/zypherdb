@@ -230,6 +230,75 @@ test "degree counts relationships by direction, label and type" {
     try expectQueryError(&ast, &g, "CALL algo.degree({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
 }
 
+const two_triangles =
+    \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (e:P {n: 'e'}), (f:P {n: 'f'}), (g:P {n: 'g'}),
+    \\       (a)-[:R]->(b), (b)-[:R]->(c), (c)-[:R]->(a),
+    \\       (d)-[:R]->(e), (e)-[:R]->(f), (f)-[:R]->(d), (c)-[:R]->(d)
+;
+
+test "louvain and leiden split two triangles joined by a bridge" {
+    inline for (.{ "algo.louvain", "algo.leiden" }) |procedure| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var path_buffer: [256]u8 = undefined;
+        var store = try openStore(&tmp, &path_buffer);
+        defer store.deinit();
+        var g = Graph.init(&store, testing.allocator);
+        var ast = Ast.init(testing.allocator);
+        defer ast.deinit();
+        try expectQuery(&ast, &g, two_triangles, &.{});
+
+        // g is alone; the triangles are named by their smallest node id (0 and 3).
+        try expectQuery(&ast, &g,
+            "CALL " ++ procedure ++ "() YIELD node, community " ++
+                \\RETURN node.n, community ORDER BY node.n
+        , &.{
+            &.{ string("a"), int(0) }, &.{ string("b"), int(0) }, &.{ string("c"), int(0) },
+            &.{ string("d"), int(3) }, &.{ string("e"), int(3) }, &.{ string("f"), int(3) },
+            &.{ string("g"), int(6) },
+        });
+        // 7 relationships: Q = 12/14 - (7/14)^2 - (7/14)^2 = 5/14.
+        try expectQuery(&ast, &g,
+            "CALL " ++ procedure ++ "() YIELD modularity " ++
+                \\WITH DISTINCT modularity AS q RETURN abs(q - 5.0 / 14.0) < 1e-9
+        , &.{&.{boolean(true)}});
+    }
+}
+
+test "louvain and leiden use the weight, the label and the resolution" {
+    inline for (.{ "algo.louvain", "algo.leiden" }) |procedure| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var path_buffer: [256]u8 = undefined;
+        var store = try openStore(&tmp, &path_buffer);
+        defer store.deinit();
+        var g = Graph.init(&store, testing.allocator);
+        var ast = Ast.init(testing.allocator);
+        defer ast.deinit();
+        // a=b and c=d are strongly tied (10), b-c weakly (1); x:Q hangs off a.
+        try expectQuery(&ast, &g,
+            \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (x:Q {n: 'x'}),
+            \\       (a)-[:R {w: 10}]->(b), (c)-[:R {w: 10}]->(d), (b)-[:R {w: 1}]->(c), (x)-[:R {w: 5}]->(a)
+        , &.{});
+
+        try expectQuery(&ast, &g,
+            "CALL " ++ procedure ++ "({label: 'P', weight: 'w'}) YIELD node, community " ++
+                \\RETURN node.n, community ORDER BY node.n
+        , &.{ &.{ string("a"), int(0) }, &.{ string("b"), int(0) }, &.{ string("c"), int(2) }, &.{ string("d"), int(2) } });
+        // A huge resolution makes every node its own community.
+        try expectQuery(&ast, &g,
+            "CALL " ++ procedure ++ "({weight: 'w', resolution: 1000}) YIELD community " ++
+                \\RETURN count(DISTINCT community)
+        , &.{&.{int(5)}});
+        try expectQuery(&ast, &g,
+            "CALL " ++ procedure ++ "({label: 'Nope'}) YIELD community RETURN count(*)"
+        , &.{&.{int(0)}});
+        try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({resolution: 0}) YIELD node RETURN node", error.InvalidExpression);
+        try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
+        try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({weight: 'missing'}) YIELD node RETURN node", error.InvalidExpression);
+    }
+}
+
 fn float(x: f64) Value {
     return .{ .float = x };
 }
