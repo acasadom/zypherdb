@@ -249,18 +249,16 @@ test "louvain and leiden split two triangles joined by a bridge" {
         try expectQuery(&ast, &g, two_triangles, &.{});
 
         // g is alone; the triangles are named by their smallest node id (0 and 3).
-        try expectQuery(&ast, &g,
-            "CALL " ++ procedure ++ "() YIELD node, community " ++
-                \\RETURN node.n, community ORDER BY node.n
+        try expectQuery(&ast, &g, "CALL " ++ procedure ++ "() YIELD node, community " ++
+            \\RETURN node.n, community ORDER BY node.n
         , &.{
             &.{ string("a"), int(0) }, &.{ string("b"), int(0) }, &.{ string("c"), int(0) },
             &.{ string("d"), int(3) }, &.{ string("e"), int(3) }, &.{ string("f"), int(3) },
             &.{ string("g"), int(6) },
         });
         // 7 relationships: Q = 12/14 - (7/14)^2 - (7/14)^2 = 5/14.
-        try expectQuery(&ast, &g,
-            "CALL " ++ procedure ++ "() YIELD modularity " ++
-                \\WITH DISTINCT modularity AS q RETURN abs(q - 5.0 / 14.0) < 1e-9
+        try expectQuery(&ast, &g, "CALL " ++ procedure ++ "() YIELD modularity " ++
+            \\WITH DISTINCT modularity AS q RETURN abs(q - 5.0 / 14.0) < 1e-9
         , &.{&.{boolean(true)}});
     }
 }
@@ -281,18 +279,14 @@ test "louvain and leiden use the weight, the label and the resolution" {
             \\       (a)-[:R {w: 10}]->(b), (c)-[:R {w: 10}]->(d), (b)-[:R {w: 1}]->(c), (x)-[:R {w: 5}]->(a)
         , &.{});
 
-        try expectQuery(&ast, &g,
-            "CALL " ++ procedure ++ "({label: 'P', weight: 'w'}) YIELD node, community " ++
-                \\RETURN node.n, community ORDER BY node.n
+        try expectQuery(&ast, &g, "CALL " ++ procedure ++ "({label: 'P', weight: 'w'}) YIELD node, community " ++
+            \\RETURN node.n, community ORDER BY node.n
         , &.{ &.{ string("a"), int(0) }, &.{ string("b"), int(0) }, &.{ string("c"), int(2) }, &.{ string("d"), int(2) } });
         // A huge resolution makes every node its own community.
-        try expectQuery(&ast, &g,
-            "CALL " ++ procedure ++ "({weight: 'w', resolution: 1000}) YIELD community " ++
-                \\RETURN count(DISTINCT community)
+        try expectQuery(&ast, &g, "CALL " ++ procedure ++ "({weight: 'w', resolution: 1000}) YIELD community " ++
+            \\RETURN count(DISTINCT community)
         , &.{&.{int(5)}});
-        try expectQuery(&ast, &g,
-            "CALL " ++ procedure ++ "({label: 'Nope'}) YIELD community RETURN count(*)"
-        , &.{&.{int(0)}});
+        try expectQuery(&ast, &g, "CALL " ++ procedure ++ "({label: 'Nope'}) YIELD community RETURN count(*)", &.{&.{int(0)}});
         try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({resolution: 0}) YIELD node RETURN node", error.InvalidExpression);
         try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
         try expectQueryError(&ast, &g, "CALL " ++ procedure ++ "({weight: 'missing'}) YIELD node RETURN node", error.InvalidExpression);
