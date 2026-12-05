@@ -12,6 +12,10 @@
   the query's read transaction, so it sees one consistent snapshot and does not block writers;
   it only returns rows, so keep a result with `SET`. See "Graph algorithms" in
   `docs/guide/cypher.md`.
+- **Connected components.** `CALL algo.weaklyConnectedComponents({label, type}) YIELD node,
+  component` groups the nodes that are joined by a path of relationships, ignoring their
+  direction. Both options are optional and mean the same as in `algo.pageRank`. `component` is
+  the smallest node id in the node's component. Rows come in node-id order.
 
 ## 0.3.0 — 2026-11-21
 
