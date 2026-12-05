@@ -640,6 +640,33 @@ There is one row per node that takes part, in node-id order; `degree` is an inte
 with no relationships has 0. A relationship counts only if its other end takes part too. Parallel
 relationships each count, and with `'both'` a relationship from a node to itself counts twice.
 
+```cypher
+CALL algo.louvain({label: 'Person', type: 'KNOWS', weight: 'strength', resolution: 1.0})
+YIELD node, community, modularity
+RETURN community, count(*) AS size ORDER BY size DESC
+```
+
+`algo.louvain` and `algo.leiden` find groups of nodes that are tied more tightly to each other than
+to the rest, by maximising modularity. Relationships count in both directions. Both take one
+optional map:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `label` | every node | only nodes with this label take part |
+| `type` | every type | only relationships of this type count |
+| `weight` | none | the relationship property that holds the weight; without it every relationship weighs 1 |
+| `resolution` | 1.0 | a number above 0; higher values give smaller communities |
+
+There is one row per node that takes part, in node-id order. `community` is the smallest node id
+in the node's community, so a node with no relationships is its own community. `modularity` is the
+modularity of the whole result, the same in every row. A weight must be a number that is not
+negative, with the same errors as in `algo.dijkstra`. Parallel relationships add their weights.
+
+`algo.leiden` adds a refinement step that guarantees every community is connected, which Louvain
+does not. Neither uses randomness: nodes are visited in id order and ties go to the smaller
+community, so the same graph always gives the same result. Unlike the other algorithms, these keep
+a weighted copy of the adjacency in memory (it grows with the number of relationships).
+
 ## EXPLAIN and PROFILE
 
 `EXPLAIN query` returns the plan of the query without running it; `PROFILE query` runs the query
