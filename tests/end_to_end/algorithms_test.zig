@@ -198,3 +198,84 @@ test "weaklyConnectedComponents honours label and type, and rejects bad options"
     , &.{&.{int(0)}});
     try expectQueryError(&ast, &g, "CALL algo.weaklyConnectedComponents({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
 }
+
+fn float(x: f64) Value {
+    return .{ .float = x };
+}
+
+test "dijkstra counts hops without a weight and respects direction" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // a -> b -> c, a -> c is missing; d -> a; e is alone.
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (e:P {n: 'e'}),
+        \\       (a)-[:R]->(b), (b)-[:R]->(c), (d)-[:R]->(a)
+    , &.{});
+
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s}) YIELD node, distance
+        \\RETURN node.n, distance ORDER BY node.n
+    , &.{ &.{ string("a"), int(0) }, &.{ string("b"), int(1) }, &.{ string("c"), int(2) } });
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s, direction: 'in'}) YIELD node, distance
+        \\RETURN node.n, distance ORDER BY node.n
+    , &.{ &.{ string("a"), int(0) }, &.{ string("d"), int(1) } });
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'c'}) CALL algo.dijkstra({source: s, direction: 'both'}) YIELD node, distance
+        \\RETURN node.n, distance ORDER BY node.n
+    , &.{ &.{ string("a"), int(2) }, &.{ string("b"), int(1) }, &.{ string("c"), int(0) }, &.{ string("d"), int(3) } });
+}
+
+test "dijkstra uses the weight property and builds the path to a target" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // The direct road a -> c costs 10; going through b costs 2 + 3.
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (z:P {n: 'z'}),
+        \\       (a)-[:ROAD {cost: 10}]->(c), (a)-[:ROAD {cost: 2}]->(b), (b)-[:ROAD {cost: 3.0}]->(c)
+    , &.{});
+
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s, weight: 'cost'}) YIELD node, distance
+        \\RETURN node.n, distance ORDER BY node.n
+    , &.{ &.{ string("a"), float(0) }, &.{ string("b"), float(2) }, &.{ string("c"), float(5) } });
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}), (t:P {n: 'c'}) CALL algo.dijkstra({source: s, target: t, weight: 'cost'}) YIELD node, distance, path
+        \\RETURN node.n, distance, length(path), [n IN nodes(path) | n.n]
+    , &.{&.{ string("c"), float(5), int(2), .{ .list = &.{ string("a"), string("b"), string("c") } } }});
+    // A target that cannot be reached gives no row.
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}), (t:P {n: 'z'}) CALL algo.dijkstra({source: s, target: t}) YIELD node
+        \\RETURN count(*)
+    , &.{&.{int(0)}});
+}
+
+test "dijkstra refuses bad weights and bad options" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (a:P {n: 'a'})-[:R {cost: -1}]->(b:P), (b)-[:R]->(c:P)", &.{});
+
+    try expectQueryError(&ast, &g, "MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s, weight: 'cost'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s, weight: 'missing'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.dijkstra({}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "MATCH (s:P) CALL algo.dijkstra({source: s, direction: 'up'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "MATCH (s:P) CALL algo.dijkstra({source: 1}) YIELD node RETURN node", error.TypeMismatch);
+}
