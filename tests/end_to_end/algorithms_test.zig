@@ -199,6 +199,37 @@ test "weaklyConnectedComponents honours label and type, and rejects bad options"
     try expectQueryError(&ast, &g, "CALL algo.weaklyConnectedComponents({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
 }
 
+test "degree counts relationships by direction, label and type" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // a -> b twice (parallel), b -> c (S), a -> a (loop), x:Q -> a; d is alone.
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (x:Q {n: 'x'}),
+        \\       (a)-[:R]->(b), (a)-[:R]->(b), (b)-[:S]->(c), (a)-[:R]->(a), (x)-[:R]->(a)
+    , &.{});
+
+    try expectQuery(&ast, &g,
+        \\CALL algo.degree() YIELD node, degree RETURN node.n, degree ORDER BY node.n
+    , &.{ &.{ string("a"), int(3) }, &.{ string("b"), int(1) }, &.{ string("c"), int(0) }, &.{ string("d"), int(0) }, &.{ string("x"), int(1) } });
+    try expectQuery(&ast, &g,
+        \\CALL algo.degree({direction: 'in'}) YIELD node, degree RETURN node.n, degree ORDER BY node.n
+    , &.{ &.{ string("a"), int(2) }, &.{ string("b"), int(2) }, &.{ string("c"), int(1) }, &.{ string("d"), int(0) }, &.{ string("x"), int(0) } });
+    try expectQuery(&ast, &g,
+        \\CALL algo.degree({direction: 'both'}) YIELD node, degree RETURN node.n, degree ORDER BY node.n
+    , &.{ &.{ string("a"), int(5) }, &.{ string("b"), int(3) }, &.{ string("c"), int(1) }, &.{ string("d"), int(0) }, &.{ string("x"), int(1) } });
+    try expectQuery(&ast, &g,
+        \\CALL algo.degree({label: 'P', type: 'R', direction: 'in'}) YIELD node, degree RETURN node.n, degree ORDER BY node.n
+    , &.{ &.{ string("a"), int(1) }, &.{ string("b"), int(2) }, &.{ string("c"), int(0) }, &.{ string("d"), int(0) } });
+    try expectQueryError(&ast, &g, "CALL algo.degree({direction: 'up'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.degree({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
+}
+
 fn float(x: f64) Value {
     return .{ .float = x };
 }

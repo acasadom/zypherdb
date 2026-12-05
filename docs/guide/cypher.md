@@ -622,6 +622,24 @@ cannot be reached. `distance` is an integer without `weight` and a float with it
 a number that is not negative: a relationship that has no such property, or has a negative or
 non-numeric one, is an error when the search reaches it.
 
+```cypher
+CALL algo.degree({label: 'Person', type: 'KNOWS', direction: 'both'})
+YIELD node, degree
+RETURN node.name, degree ORDER BY degree DESC LIMIT 10
+```
+
+`algo.degree` counts the relationships of each node. It takes one optional map:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `label` | every node | only nodes with this label take part |
+| `type` | every type | only relationships of this type count |
+| `direction` | `'out'` | `'out'`, `'in'` or `'both'`: which relationships count |
+
+There is one row per node that takes part, in node-id order; `degree` is an integer, and a node
+with no relationships has 0. A relationship counts only if its other end takes part too. Parallel
+relationships each count, and with `'both'` a relationship from a node to itself counts twice.
+
 ## EXPLAIN and PROFILE
 
 `EXPLAIN query` returns the plan of the query without running it; `PROFILE query` runs the query

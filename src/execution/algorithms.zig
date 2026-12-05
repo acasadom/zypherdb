@@ -123,6 +123,65 @@ pub fn weaklyConnectedComponents(executor: *Executor, arguments: []const Value, 
     }
 }
 
+/// `algo.degree({label, type, direction})`: how many relationships touch
+/// each node that takes part, in node-id order. A relationship counts only
+/// when its other end takes part too. `direction` is `'out'` (default),
+/// `'in'` or `'both'`; with `'both'` a loop counts twice.
+pub fn nodeDegree(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
+    var label: ?[]const u8 = null;
+    var edge_type: ?[]const u8 = null;
+    var count_out = true;
+    var count_in = false;
+    if (arguments.len > 0) {
+        if (arguments[0] != .map) {
+            executor.fail(.type_mismatch, "algo.degree() takes its options as a map: {{label, type, direction}}", .{});
+            return error.TypeMismatch;
+        }
+        for (arguments[0].map) |option| {
+            if (std.mem.eql(u8, option.key, "label")) {
+                label = try stringOption(executor, option);
+            } else if (std.mem.eql(u8, option.key, "type")) {
+                edge_type = try stringOption(executor, option);
+            } else if (std.mem.eql(u8, option.key, "direction")) {
+                const name = try stringOption(executor, option);
+                if (std.mem.eql(u8, name, "out")) {
+                    count_out = true;
+                    count_in = false;
+                } else if (std.mem.eql(u8, name, "in")) {
+                    count_out = false;
+                    count_in = true;
+                } else if (std.mem.eql(u8, name, "both")) {
+                    count_out = true;
+                    count_in = true;
+                } else {
+                    executor.fail(.invalid_expression, "the option 'direction' must be 'out', 'in' or 'both'", .{});
+                    return error.InvalidExpression;
+                }
+            } else {
+                executor.fail(.invalid_expression, "unknown option '{s}' (expected label, type, direction)", .{option.key});
+                return error.InvalidExpression;
+            }
+        }
+    }
+    const nodes = try participants(executor, label);
+    const directions = [_]struct { enabled: bool, direction: Direction }{
+        .{ .enabled = count_out, .direction = .out },
+        .{ .enabled = count_in, .direction = .in },
+    };
+    for (nodes.ids) |id| {
+        var total: i64 = 0;
+        for (directions) |step| {
+            if (!step.enabled) continue;
+            var edges = if (edge_type) |name| try executor.graph.edgesOfType(id, step.direction, name) else try executor.graph.edgesOf(id, step.direction);
+            defer edges.deinit();
+            while (try edges.next()) |edge| {
+                if (nodes.index.contains(edge.neighbour)) total += 1;
+            }
+        }
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = total } });
+    }
+}
+
 const DijkstraOptions = struct {
     source: NodeId,
     target: ?NodeId = null,
