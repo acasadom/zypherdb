@@ -587,6 +587,17 @@ The scores add up to 1. A node with no outgoing relationships (among those that 
 its score equally among all the nodes. Parallel relationships each count. The rows come in node-id
 order; use `ORDER BY` to rank them. An unknown option, or one of the wrong type, is an error.
 
+```cypher
+CALL algo.weaklyConnectedComponents({label: 'Person', type: 'KNOWS'})
+YIELD node, component
+RETURN component, count(*) AS size ORDER BY size DESC
+```
+
+`algo.weaklyConnectedComponents` groups the nodes that are joined by a path of relationships,
+ignoring their direction. It takes one optional map with `label` and `type`, which mean the same
+as in `algo.pageRank`. `component` is the smallest node id in the node's component, so a node
+alone in the graph is its own component. The rows come in node-id order.
+
 ## EXPLAIN and PROFILE
 
 `EXPLAIN query` returns the plan of the query without running it; `PROFILE query` runs the query

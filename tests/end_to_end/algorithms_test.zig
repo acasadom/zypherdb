@@ -140,3 +140,61 @@ test "pageRank refuses options it does not know or cannot use" {
     try expectQueryError(&ast, &g, "CALL algo.pageRank({label: 3}) YIELD node RETURN node", error.InvalidExpression);
     try expectQueryError(&ast, &g, "CALL algo.pageRank(3) YIELD node RETURN node", error.TypeMismatch);
 }
+
+test "weaklyConnectedComponents names each component by its smallest node id" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // Components: {a, b, c} (c points at b, so only a weak walk joins them), {d, e}, {f}.
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (e:P {n: 'e'}), (f:P {n: 'f'}),
+        \\       (a)-[:R]->(b), (c)-[:R]->(b), (e)-[:R]->(d)
+    , &.{});
+
+    // A component is named by one of its own nodes: three nodes name themselves (a, d, f).
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents() YIELD node, component
+        \\WHERE component = id(node)
+        \\RETURN node.n ORDER BY node.n
+    , &.{ &.{string("a")}, &.{string("d")}, &.{string("f")} });
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents() YIELD node, component
+        \\WHERE node.n IN ['a', 'b', 'c']
+        \\RETURN count(DISTINCT component)
+    , &.{&.{int(1)}});
+
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents() YIELD node, component
+        \\RETURN count(DISTINCT component)
+    , &.{&.{int(3)}});
+}
+
+test "weaklyConnectedComponents honours label and type, and rejects bad options" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P)-[:R]->(b:P)-[:S]->(c:P), (x:Q)-[:R]->(a)
+    , &.{});
+
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents({type: 'R'}) YIELD component RETURN count(DISTINCT component)
+    , &.{&.{int(2)}});
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents({label: 'P'}) YIELD component RETURN count(DISTINCT component)
+    , &.{&.{int(1)}});
+    try expectQuery(&ast, &g,
+        \\CALL algo.weaklyConnectedComponents({label: 'Nope'}) YIELD component RETURN count(*)
+    , &.{&.{int(0)}});
+    try expectQueryError(&ast, &g, "CALL algo.weaklyConnectedComponents({damping: 0.5}) YIELD node RETURN node", error.InvalidExpression);
+}

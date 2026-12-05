@@ -53,6 +53,10 @@ pub const catalog = [_]Signature{
         .{ .name = "node", .kind = .node },
         .{ .name = "score", .kind = .value },
     } },
+    .{ .name = "algo.weaklyConnectedComponents", .min_arguments = 0, .max_arguments = 1, .columns = &.{
+        .{ .name = "node", .kind = .node },
+        .{ .name = "component", .kind = .value },
+    } },
     // Runs on its own, as the whole query (schema.zig `awaitsIndexes`).
     .{ .name = "db.awaitIndexes", .min_arguments = 0, .max_arguments = 1, .columns = &.{} },
     .{ .name = "db.index.fulltext.listAvailableAnalyzers", .min_arguments = 0, .max_arguments = 0, .columns = &.{

@@ -74,6 +74,63 @@ pub fn pageRank(executor: *Executor, arguments: []const Value, emit: Emit) Execu
     for (nodes.ids, scores) |id, score| try emit.row(emit.context, &.{ .{ .node = id }, .{ .float = score } });
 }
 
+/// `algo.weaklyConnectedComponents({label, type})`: the component of each
+/// node that takes part, in node-id order. Relationships count in both
+/// directions. `component` is the smallest node id in the node's component.
+pub fn weaklyConnectedComponents(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
+    var label: ?[]const u8 = null;
+    var edge_type: ?[]const u8 = null;
+    if (arguments.len > 0) {
+        if (arguments[0] != .map) {
+            executor.fail(.type_mismatch, "algo.weaklyConnectedComponents() takes its options as a map: {{label, type}}", .{});
+            return error.TypeMismatch;
+        }
+        for (arguments[0].map) |option| {
+            if (std.mem.eql(u8, option.key, "label")) {
+                label = try stringOption(executor, option);
+            } else if (std.mem.eql(u8, option.key, "type")) {
+                edge_type = try stringOption(executor, option);
+            } else {
+                executor.fail(.invalid_expression, "unknown option '{s}' (expected label, type)", .{option.key});
+                return error.InvalidExpression;
+            }
+        }
+    }
+    const nodes = try participants(executor, label);
+    if (nodes.ids.len == 0) return;
+
+    // Union-find over positions. Every relationship shows up once as an
+    // outgoing one, so scanning those joins both ends. The smaller position
+    // (= smaller id, as positions follow ascending ids) always becomes the root.
+    const parent = try executor.allocator.alloc(u32, nodes.ids.len);
+    for (parent, 0..) |*slot, position| slot.* = @intCast(position);
+    for (nodes.ids, 0..) |id, position| {
+        var edges = try outgoing(executor, id, edge_type);
+        defer edges.deinit();
+        while (try edges.next()) |edge| {
+            const other = nodes.index.get(edge.neighbour) orelse continue;
+            const root_a = findRoot(parent, @intCast(position));
+            const root_b = findRoot(parent, other);
+            if (root_a < root_b) parent[root_b] = root_a else if (root_b < root_a) parent[root_a] = root_b;
+        }
+    }
+
+    for (nodes.ids, 0..) |id, position| {
+        const root = findRoot(parent, @intCast(position));
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = @intCast(nodes.ids[root]) } });
+    }
+}
+
+/// The root of `position`'s tree, halving the path on the way.
+fn findRoot(parent: []u32, start: u32) u32 {
+    var position = start;
+    while (parent[position] != position) {
+        parent[position] = parent[parent[position]];
+        position = parent[position];
+    }
+    return position;
+}
+
 /// The nodes an algorithm looks at, in ascending id order, and where each is.
 const Participants = struct {
     ids: []const NodeId,
