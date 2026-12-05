@@ -123,6 +123,7 @@ fn run(executor: *Executor, name: []const u8, arguments: []const Value, emit: Em
     if (std.mem.eql(u8, name, "algo.pageRank")) return algorithms.pageRank(executor, arguments, emit);
     if (std.mem.eql(u8, name, "algo.weaklyConnectedComponents")) return algorithms.weaklyConnectedComponents(executor, arguments, emit);
     if (std.mem.eql(u8, name, "algo.dijkstra")) return algorithms.dijkstra(executor, arguments, emit);
+    if (std.mem.eql(u8, name, "algo.degree")) return algorithms.nodeDegree(executor, arguments, emit);
     if (std.mem.eql(u8, name, "db.awaitIndexes")) {
         executor.fail(.invalid_expression, "db.awaitIndexes() runs on its own: CALL db.awaitIndexes([seconds]) as the whole query", .{});
         return error.InvalidExpression;

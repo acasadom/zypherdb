@@ -22,6 +22,12 @@
   without it every relationship costs 1. `direction` is `'out'` (default), `'in'` or `'both'`.
   Without `target` it returns every node that can be reached, with its `distance`; with `target`
   it returns that node only, with the `path` to it.
+- **Node degree.** `CALL algo.degree({label, type, direction}) YIELD node, degree` counts the
+  relationships of each node. All three options are optional: `label` and `type` limit the nodes
+  and relationships that take part, and `direction` is `'out'` (default), `'in'` or `'both'`.
+  A relationship counts only if its other end takes part too, parallel relationships each count,
+  and with `'both'` a relationship from a node to itself counts twice. Rows come in node-id
+  order, and a node with no relationships has degree 0.
 
 ## 0.3.0 — 2026-11-21
 
