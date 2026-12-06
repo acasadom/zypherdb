@@ -44,6 +44,15 @@ def test_write_and_read(db):
     assert db.query("MATCH (p:Person {name: 'Keanu Reeves'}) RETURN p.born") == [[1964]]
 
 
+def test_node_id_above_signed_range_is_refused(db):
+    db.add_node(2**63 - 1, "Edge")
+    for too_large in (2**63, 10_000_000_000_000_000_000, 2**64 - 1):
+        with pytest.raises(ValueError):
+            db.add_node(too_large, "Imported")
+    assert db.query("MATCH (n:Imported) RETURN count(n)") == [[0]]
+    assert db.query("MATCH (n:Edge) RETURN id(n)") == [[2**63 - 1]]
+
+
 def test_edges(db):
     db.add_node(1, "Person")
     db.set_property(1, "name", "Keanu")

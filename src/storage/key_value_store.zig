@@ -40,6 +40,9 @@ pub const StorageError = engine.Error || error{
     ReadOnlyReplica,
     /// A value longer than `layout.max_value_length`.
     ValueTooLarge,
+    /// A node id above `layout.max_node_id`: ids appear as signed integers
+    /// (`id(n)`, algorithm results), so a larger one could not be shown.
+    NodeIdTooLarge,
 };
 
 /// The node records read in a read transaction, kept as the views the engine

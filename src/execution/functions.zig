@@ -287,10 +287,21 @@ fn coalesce(_: *Executor, arguments: []const Value) ExecutionError!Value {
 fn id(self: *Executor, arguments: []const Value) ExecutionError!Value {
     return switch (arguments[0]) {
         .null => .{ .null = {} },
-        .node => |node| .{ .int = @intCast(node) },
+        .node => |node| .{ .int = try integerId(self, node) },
         .relationship => |r| .{ .int = @intCast(r.id) },
         else => typeError(self, "id", "a node or a relationship"),
     };
+}
+
+/// A node id as the integer a query shows. Ids above 2^63 - 1 cannot be
+/// created any more (`Graph.addNode`), but a database made before may hold
+/// one: that is an error, not a crash.
+pub fn integerId(self: *Executor, node: u64) ExecutionError!i64 {
+    if (node > std.math.maxInt(i64)) {
+        self.fail(.invalid_expression, "node {d} has an id above 2^63 - 1, which cannot be shown as an integer", .{node});
+        return error.InvalidExpression;
+    }
+    return @intCast(node);
 }
 
 fn labels(self: *Executor, arguments: []const Value) ExecutionError!Value {

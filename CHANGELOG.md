@@ -39,6 +39,13 @@
   random: the same graph always gives the same result. Memory grows with the number of
   relationships, since these algorithms keep a weighted copy of the adjacency.
 
+### Fixed
+
+- **A node id above 2^63 - 1 no longer aborts the process.** `add_node` accepted any 64-bit
+  id, and `RETURN id(n)` on such a node killed the process. Creating one is now refused
+  (`ValueError` in Python, `ZYPHERDB_TOO_LARGE` in C). In a database that already holds one,
+  `id(n)` fails with an error instead.
+
 ## 0.3.0 — 2026-11-21
 
 ### Added

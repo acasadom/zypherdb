@@ -247,6 +247,7 @@ with an error; none is reached silently.
 | A document path in `CREATE INDEX ... ON (n.a.b)` | 1024 bytes in all | stored as one name | `InvalidExpression` |
 | Labels on one node | 65535 | counted in a u16 in the record | `TooManyLabels`; `ZYPHERDB_TOO_LARGE` in C, `ValueError` in Python |
 | One stored value: a node with all its properties, or one property of a relationship | 64 MiB | a replica holds each write whole while it applies it | `ValueTooLarge`; `ZYPHERDB_TOO_LARGE` in C, `ValueError` in Python |
+| A node id chosen by the caller (`add_node`) | 2^63 - 1 | ids show up as signed 64-bit integers (`id(n)`, algorithm results) | `NodeIdTooLarge`; `ZYPHERDB_TOO_LARGE` in C, `ValueError` in Python |
 | Properties of a full-text index | 256 | postings number them with a u8 | `InvalidExpression` |
 | Labels or types, properties of an index or constraint | 65535 | counted in a u16 in the definition | `InvalidExpression` |
 

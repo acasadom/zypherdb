@@ -620,7 +620,11 @@ Without `target` there is one row per node that can be reached, the source inclu
 in node-id order, and `path` is `null`. With `target` there is one row, or none if the target
 cannot be reached. `distance` is an integer without `weight` and a float with it. A weight must be
 a number that is not negative: a relationship that has no such property, or has a negative or
-non-numeric one, is an error when the search reaches it.
+non-numeric one, is an error when the search reaches it. The check covers every relationship the
+search looks at, also one that leads back to a node already settled. With `target` the search
+stops once the target is settled, so a relationship it never gets to is not checked: this is not a
+validation of the whole graph, which would cost a pass over all relationships. The time it takes
+depends on the nodes the search reaches, not on how many nodes the graph has.
 
 ```cypher
 CALL algo.degree({label: 'Person', type: 'KNOWS', direction: 'both'})

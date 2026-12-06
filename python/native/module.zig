@@ -1181,6 +1181,7 @@ fn writeFailure(database: *Database, err: anyerror) ?*py.PyObject {
     }
     if (err == error.ValueTooLarge) return raise(py.PyExc_ValueError, "this value is too large to store (at most {d} bytes)", .{zypherdb.layout.max_value_length});
     if (err == error.TooManyLabels) return raise(py.PyExc_ValueError, "a node cannot have more than {d} labels", .{zypherdb.layout.max_labels});
+    if (err == error.NodeIdTooLarge) return raise(py.PyExc_ValueError, "a node id cannot be above {d}", .{zypherdb.layout.max_node_id});
     if (err != error.ConstraintViolation) return storageFailure();
     database.diagnostic.set(.constraint_violation, 0, "{s}", .{database.graph.violationMessage()});
     return raiseQueryError(database);
