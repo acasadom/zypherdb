@@ -436,3 +436,387 @@ fn stringOption(executor: *Executor, option: anytype) ExecutionError![]const u8 
     }
     return option.value.string;
 }
+
+// ---------------------------------------------------------------------------
+// Community detection: Louvain and Leiden.
+//
+// Unlike the algorithms above, these keep a weighted copy of the adjacency
+// (one entry per relationship end, then one per pair of communities at each
+// aggregation level), so their memory grows with the relationships. Nothing
+// is random: nodes are visited in id order and ties go to the smaller
+// community, so the same graph always gives the same answer.
+// ---------------------------------------------------------------------------
+
+/// Gains closer than this count as equal.
+const gain_tolerance: f64 = 1e-12;
+
+/// A weighted undirected graph in compressed form. `strength` of a node is
+/// the sum of the weights of its relationship ends (a loop counts twice), so
+/// the strengths add up to twice the total weight.
+const Level = struct {
+    count: usize,
+    /// Weight of the relationship ends inside the node (loops, or what an aggregation folded in).
+    inside: []f64,
+    offsets: []u32,
+    neighbour: []u32,
+    weight: []f64,
+    strength: []f64,
+};
+
+const WeightedEntry = struct { from: u32, to: u32, weight: f64 };
+
+fn entryOrder(_: void, a: WeightedEntry, b: WeightedEntry) bool {
+    if (a.from != b.from) return a.from < b.from;
+    return a.to < b.to;
+}
+
+/// Builds a level from directed entries (both directions of each
+/// relationship present) and the weight inside each node. Equal entries merge.
+fn buildLevel(allocator: std.mem.Allocator, count: usize, inside: []f64, entries: []WeightedEntry) !Level {
+    std.mem.sort(WeightedEntry, entries, {}, entryOrder);
+    var offsets = try allocator.alloc(u32, count + 1);
+    @memset(offsets, 0);
+    var neighbour = try allocator.alloc(u32, entries.len);
+    var weight = try allocator.alloc(f64, entries.len);
+    var used: usize = 0;
+    var previous: ?WeightedEntry = null;
+    for (entries) |entry| {
+        if (previous) |last| {
+            if (last.from == entry.from and last.to == entry.to) {
+                weight[used - 1] += entry.weight;
+                continue;
+            }
+        }
+        previous = entry;
+        neighbour[used] = entry.to;
+        weight[used] = entry.weight;
+        offsets[entry.from + 1] += 1;
+        used += 1;
+    }
+    for (0..count) |position| offsets[position + 1] += offsets[position];
+    const strength = try allocator.alloc(f64, count);
+    for (strength, 0..) |*slot, position| {
+        var sum = inside[position];
+        for (weight[offsets[position]..offsets[position + 1]]) |w| sum += w;
+        slot.* = sum;
+    }
+    return .{ .count = count, .inside = inside, .offsets = offsets, .neighbour = neighbour[0..used], .weight = weight[0..used], .strength = strength };
+}
+
+/// The communities of `partition`, renumbered 0.. in order of first
+/// appearance. Returns how many there are.
+fn compact(allocator: std.mem.Allocator, partition: []const u32, count: usize) !struct { group: []u32, groups: usize } {
+    const renumber = try allocator.alloc(u32, count);
+    @memset(renumber, std.math.maxInt(u32));
+    const group = try allocator.alloc(u32, partition.len);
+    var groups: u32 = 0;
+    for (partition, group) |community, *slot| {
+        if (renumber[community] == std.math.maxInt(u32)) {
+            renumber[community] = groups;
+            groups += 1;
+        }
+        slot.* = renumber[community];
+    }
+    return .{ .group = group, .groups = groups };
+}
+
+/// Folds each group of nodes into one node.
+fn aggregate(allocator: std.mem.Allocator, level: Level, group: []const u32, groups: usize) !Level {
+    const inside = try allocator.alloc(f64, groups);
+    @memset(inside, 0);
+    var entries = std.ArrayList(WeightedEntry).empty;
+    for (0..level.count) |node| {
+        inside[group[node]] += level.inside[node];
+        for (level.offsets[node]..level.offsets[node + 1]) |slot| {
+            const from = group[node];
+            const to = group[level.neighbour[slot]];
+            if (from == to) {
+                inside[from] += level.weight[slot];
+            } else {
+                try entries.append(allocator, .{ .from = from, .to = to, .weight = level.weight[slot] });
+            }
+        }
+    }
+    return buildLevel(allocator, groups, inside, entries.items);
+}
+
+/// Moves nodes, one at a time and in order, to the neighbouring community
+/// that raises the modularity most, until no node moves. Returns whether any
+/// node moved.
+fn moveNodes(allocator: std.mem.Allocator, level: Level, partition: []u32, resolution: f64, two_m: f64) !bool {
+    if (two_m <= 0) return false;
+    const total = try allocator.alloc(f64, level.count);
+    @memset(total, 0);
+    for (partition, level.strength) |community, strength| total[community] += strength;
+    const link = try allocator.alloc(f64, level.count);
+    @memset(link, 0);
+    const marked = try allocator.alloc(bool, level.count);
+    @memset(marked, false);
+    const touched = try allocator.alloc(u32, level.count);
+
+    var moved_any = false;
+    while (true) {
+        var moved = false;
+        for (0..level.count) |node| {
+            const own = partition[node];
+            const strength = level.strength[node];
+            var touched_count: usize = 0;
+            for (level.offsets[node]..level.offsets[node + 1]) |slot| {
+                const community = partition[level.neighbour[slot]];
+                if (!marked[community]) {
+                    marked[community] = true;
+                    touched[touched_count] = community;
+                    touched_count += 1;
+                }
+                link[community] += level.weight[slot];
+            }
+            total[own] -= strength;
+            var best = own;
+            var best_gain = link[own] - resolution * strength * total[own] / two_m;
+            for (touched[0..touched_count]) |community| {
+                if (community == own) continue;
+                const gain = link[community] - resolution * strength * total[community] / two_m;
+                if (gain > best_gain + gain_tolerance) {
+                    best = community;
+                    best_gain = gain;
+                } else if (best != own and @abs(gain - best_gain) <= gain_tolerance and community < best) {
+                    best = community;
+                }
+            }
+            total[best] += strength;
+            if (best != own) {
+                partition[node] = best;
+                moved = true;
+            }
+            for (touched[0..touched_count]) |community| {
+                link[community] = 0;
+                marked[community] = false;
+            }
+            link[own] = 0;
+        }
+        if (!moved) break;
+        moved_any = true;
+    }
+    return moved_any;
+}
+
+/// Leiden's refinement: inside each community, nodes start alone and a node
+/// that is well connected to its community may join a well connected
+/// sub-community it touches, the one with the best gain. Every merge follows
+/// a relationship, so each sub-community stays connected.
+fn refine(allocator: std.mem.Allocator, level: Level, partition: []const u32, resolution: f64, two_m: f64) ![]u32 {
+    const count = level.count;
+    const refined = try allocator.alloc(u32, count);
+    for (refined, 0..) |*slot, node| slot.* = @intCast(node);
+    const community_strength = try allocator.alloc(f64, count);
+    @memset(community_strength, 0);
+    for (partition, level.strength) |community, strength| community_strength[community] += strength;
+
+    // For each sub-community: its strength, its node count, and the weight of
+    // the relationships that join it to the rest of its community.
+    const sub_strength = try allocator.dupe(f64, level.strength);
+    const sub_size = try allocator.alloc(u32, count);
+    @memset(sub_size, 1);
+    const outward = try allocator.alloc(f64, count);
+    @memset(outward, 0);
+    for (0..count) |node| {
+        for (level.offsets[node]..level.offsets[node + 1]) |slot| {
+            if (partition[level.neighbour[slot]] == partition[node]) outward[node] += level.weight[slot];
+        }
+    }
+    const link = try allocator.alloc(f64, count);
+    @memset(link, 0);
+    const marked = try allocator.alloc(bool, count);
+    @memset(marked, false);
+    const touched = try allocator.alloc(u32, count);
+
+    for (0..count) |node| {
+        if (sub_size[refined[node]] != 1) continue;
+        const community = partition[node];
+        const strength = level.strength[node];
+        const rest = community_strength[community] - strength;
+        if (outward[node] < resolution * strength * rest / two_m) continue;
+
+        var touched_count: usize = 0;
+        for (level.offsets[node]..level.offsets[node + 1]) |slot| {
+            const other = level.neighbour[slot];
+            if (partition[other] != community) continue;
+            const sub = refined[other];
+            if (!marked[sub]) {
+                marked[sub] = true;
+                touched[touched_count] = sub;
+                touched_count += 1;
+            }
+            link[sub] += level.weight[slot];
+        }
+        var best: ?u32 = null;
+        var best_gain: f64 = 0;
+        for (touched[0..touched_count]) |sub| {
+            if (sub == refined[node] or !(link[sub] > 0)) continue;
+            const others = community_strength[community] - sub_strength[sub];
+            if (outward[sub] < resolution * sub_strength[sub] * others / two_m) continue;
+            const gain = link[sub] - resolution * strength * sub_strength[sub] / two_m;
+            if (gain < -gain_tolerance) continue;
+            if (best == null or gain > best_gain + gain_tolerance or (@abs(gain - best_gain) <= gain_tolerance and sub < best.?)) {
+                best = sub;
+                best_gain = gain;
+            }
+        }
+        if (best) |sub| {
+            const old = refined[node];
+            outward[sub] = outward[sub] + outward[old] - 2 * link[sub];
+            sub_strength[sub] += strength;
+            sub_size[sub] += 1;
+            sub_size[old] = 0;
+            refined[node] = sub;
+        }
+        for (touched[0..touched_count]) |sub| {
+            link[sub] = 0;
+            marked[sub] = false;
+        }
+    }
+    return refined;
+}
+
+/// The modularity of a partition of `level`'s nodes, with the resolution
+/// weighing the expected part.
+fn modularity(allocator: std.mem.Allocator, level: Level, partition: []const u32, resolution: f64, two_m: f64) !f64 {
+    if (two_m <= 0) return 0;
+    const total = try allocator.alloc(f64, level.count);
+    @memset(total, 0);
+    var inside: f64 = 0;
+    for (0..level.count) |node| {
+        total[partition[node]] += level.strength[node];
+        inside += level.inside[node];
+        for (level.offsets[node]..level.offsets[node + 1]) |slot| {
+            if (partition[level.neighbour[slot]] == partition[node]) inside += level.weight[slot];
+        }
+    }
+    var expected: f64 = 0;
+    for (total) |sum| expected += (sum / two_m) * (sum / two_m);
+    return inside / two_m - resolution * expected;
+}
+
+const CommunityOptions = struct {
+    label: ?[]const u8 = null,
+    edge_type: ?[]const u8 = null,
+    weight: ?[]const u8 = null,
+    resolution: f64 = 1.0,
+};
+
+fn communityOptions(executor: *Executor, arguments: []const Value, name: []const u8) ExecutionError!CommunityOptions {
+    var options = CommunityOptions{};
+    if (arguments.len == 0) return options;
+    if (arguments[0] != .map) {
+        executor.fail(.type_mismatch, "{s}() takes its options as a map: {{label, type, weight, resolution}}", .{name});
+        return error.TypeMismatch;
+    }
+    for (arguments[0].map) |option| {
+        if (std.mem.eql(u8, option.key, "label")) {
+            options.label = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "type")) {
+            options.edge_type = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "weight")) {
+            options.weight = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "resolution")) {
+            const resolution: f64 = switch (option.value) {
+                .float => |x| x,
+                .int => |n| @floatFromInt(n),
+                else => -1,
+            };
+            if (!(resolution > 0) or std.math.isInf(resolution)) {
+                executor.fail(.invalid_expression, "the option 'resolution' must be a number greater than 0", .{});
+                return error.InvalidExpression;
+            }
+            options.resolution = resolution;
+        } else {
+            executor.fail(.invalid_expression, "unknown option '{s}' (expected label, type, weight, resolution)", .{option.key});
+            return error.InvalidExpression;
+        }
+    }
+    return options;
+}
+
+/// `algo.louvain({label, type, weight, resolution})`: the community of each
+/// node that takes part, in node-id order.
+pub fn louvain(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
+    return communities(executor, arguments, emit, "algo.louvain", false);
+}
+
+/// `algo.leiden(...)`: like Louvain, with a refinement step that keeps every
+/// community connected.
+pub fn leiden(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
+    return communities(executor, arguments, emit, "algo.leiden", true);
+}
+
+fn communities(executor: *Executor, arguments: []const Value, emit: Emit, name: []const u8, with_refinement: bool) ExecutionError!void {
+    const options = try communityOptions(executor, arguments, name);
+    const nodes = try participants(executor, options.label);
+    if (nodes.ids.len == 0) return;
+    const allocator = executor.allocator;
+    const count = nodes.ids.len;
+
+    // Level 0: relationships between the nodes that take part. A loop adds
+    // two ends to its node; any other relationship adds one end to each side.
+    const inside = try allocator.alloc(f64, count);
+    @memset(inside, 0);
+    var entries = std.ArrayList(WeightedEntry).empty;
+    for (nodes.ids, 0..) |id, position| {
+        var edges = try outgoing(executor, id, options.edge_type);
+        defer edges.deinit();
+        while (try edges.next()) |edge| {
+            const other = nodes.index.get(edge.neighbour) orelse continue;
+            const weight = try relationshipCost(executor, edge.relationship, options.weight);
+            if (other == position) {
+                inside[position] += 2 * weight;
+            } else {
+                try entries.append(allocator, .{ .from = @intCast(position), .to = other, .weight = weight });
+                try entries.append(allocator, .{ .from = other, .to = @intCast(position), .weight = weight });
+            }
+        }
+    }
+    const base = try buildLevel(allocator, count, inside, entries.items);
+    var two_m: f64 = 0;
+    for (base.strength) |strength| two_m += strength;
+
+    // `member[i]`: the node of the current level that original node i is in.
+    const member = try allocator.alloc(u32, count);
+    for (member, 0..) |*slot, position| slot.* = @intCast(position);
+    var level = base;
+    var partition = try allocator.alloc(u32, count);
+    for (partition, 0..) |*slot, position| slot.* = @intCast(position);
+
+    while (true) {
+        _ = try moveNodes(allocator, level, partition, options.resolution, two_m);
+        const communities_found = try compact(allocator, partition, level.count);
+        if (communities_found.groups == level.count) break;
+        if (!with_refinement) {
+            for (member) |*slot| slot.* = communities_found.group[slot.*];
+            level = try aggregate(allocator, level, communities_found.group, communities_found.groups);
+            partition = try allocator.alloc(u32, level.count);
+            for (partition, 0..) |*slot, position| slot.* = @intCast(position);
+            continue;
+        }
+        const refined = try refine(allocator, level, partition, options.resolution, two_m);
+        const parts = try compact(allocator, refined, level.count);
+        if (parts.groups == level.count) break;
+        const next_partition = try allocator.alloc(u32, parts.groups);
+        for (0..level.count) |node| next_partition[parts.group[node]] = communities_found.group[node];
+        for (member) |*slot| slot.* = parts.group[slot.*];
+        level = try aggregate(allocator, level, parts.group, parts.groups);
+        partition = next_partition;
+    }
+
+    // Name each community by the smallest node id in it.
+    const key = try allocator.alloc(u32, count);
+    const name_of = try allocator.alloc(u32, level.count);
+    @memset(name_of, std.math.maxInt(u32));
+    for (key, member, 0..) |*slot, at, position| {
+        slot.* = partition[at];
+        if (name_of[slot.*] == std.math.maxInt(u32)) name_of[slot.*] = @intCast(position);
+    }
+    const quality = try modularity(allocator, base, key, options.resolution, two_m);
+    for (nodes.ids, key) |id, community| {
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = @intCast(nodes.ids[name_of[community]]) }, .{ .float = quality } });
+    }
+}
