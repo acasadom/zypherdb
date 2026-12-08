@@ -16,6 +16,7 @@ const Direction = @import("../storage/graph.zig").Direction;
 const Executor = @import("Executor.zig");
 const ExecutionError = Executor.ExecutionError;
 const procedures = @import("procedures.zig");
+const integerId = @import("functions.zig").integerId;
 const Emit = procedures.Emit;
 
 /// What `algo.pageRank` takes: the nodes and relationships it looks at, and
@@ -119,7 +120,7 @@ pub fn weaklyConnectedComponents(executor: *Executor, arguments: []const Value, 
 
     for (nodes.ids, 0..) |id, position| {
         const root = findRoot(parent, @intCast(position));
-        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = @intCast(nodes.ids[root]) } });
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = try integerId(executor, nodes.ids[root]) } });
     }
 }
 
@@ -194,16 +195,27 @@ const DijkstraOptions = struct {
     follow_in: bool = false,
 };
 
-const QueueEntry = struct { distance: f64, position: u32 };
+const QueueEntry = struct { distance: f64, node: NodeId };
 
+/// Nearest first; among equals the smaller id, so the order does not depend
+/// on how the queue happens to hold them.
 fn nearestFirst(_: void, a: QueueEntry, b: QueueEntry) std.math.Order {
-    return std.math.order(a.distance, b.distance);
+    const by_distance = std.math.order(a.distance, b.distance);
+    return if (by_distance == .eq) std.math.order(a.node, b.node) else by_distance;
 }
 
 /// How a node was reached, to rebuild the path to it.
 const Step = struct {
-    from: u32,
+    from: NodeId,
     relationship: Relationship,
+};
+
+/// What a search knows about a node it has come across.
+const Reached = struct {
+    distance: f64,
+    settled: bool = false,
+    /// Set only by a search for a path, which has to rebuild it.
+    step: ?Step = null,
 };
 
 /// `algo.dijkstra({source, target, weight, label, type, direction})`: the
@@ -211,82 +223,106 @@ const Step = struct {
 /// or, with `target`, one row for that node (nothing if it cannot be
 /// reached) with the path as well. Without `weight` every relationship
 /// costs 1 and `distance` is an integer; with it, a float.
+///
+/// The cost grows with the nodes the search reaches, not with the nodes in
+/// the graph: it keeps a record only for each node it comes across. Every
+/// relationship it looks at has its weight checked, so a negative one is an
+/// error; one the search never reaches (it stops when the target is
+/// settled) is not looked at.
 pub fn dijkstra(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
     const options = try dijkstraOptions(executor, arguments);
-    const nodes = try participants(executor, options.label);
-    const source_position = nodes.index.get(options.source) orelse return;
-    const target_position: ?u32 = if (options.target) |target| (nodes.index.get(target) orelse return) else null;
-    const count = nodes.ids.len;
+    const allocator = executor.allocator;
+    if (!try takesPart(executor, options.source, options.label)) return;
+    if (options.target) |target| {
+        if (!try takesPart(executor, target, options.label)) return;
+    }
 
-    const distance = try executor.allocator.alloc(f64, count);
-    @memset(distance, std.math.inf(f64));
-    const settled = try executor.allocator.alloc(bool, count);
-    @memset(settled, false);
-    // Only a search for a path needs to remember how each node was reached.
-    const steps: []?Step = if (target_position != null) try executor.allocator.alloc(?Step, count) else &.{};
-    @memset(steps, null);
-
+    // `null` marks a node the label leaves out, so it is asked only once.
+    var seen = std.AutoHashMapUnmanaged(NodeId, ?Reached).empty;
     var queue = std.PriorityQueue(QueueEntry, void, nearestFirst).empty;
-    distance[source_position] = 0;
-    try queue.push(executor.allocator, .{ .distance = 0, .position = source_position });
+    try seen.put(allocator, options.source, .{ .distance = 0 });
+    try queue.push(allocator, .{ .distance = 0, .node = options.source });
     while (queue.pop()) |entry| {
-        if (settled[entry.position]) continue;
-        settled[entry.position] = true;
-        if (target_position == entry.position) break;
-        const id = nodes.ids[entry.position];
+        const current = &seen.getPtr(entry.node).?.*.?;
+        if (current.settled) continue;
+        // Not used after the loop below, which may grow `seen`.
+        current.settled = true;
+        if (options.target == entry.node) break;
         const directions = [_]struct { enabled: bool, direction: Direction }{
             .{ .enabled = options.follow_out, .direction = .out },
             .{ .enabled = options.follow_in, .direction = .in },
         };
         for (directions) |step| {
             if (!step.enabled) continue;
-            var edges = if (options.edge_type) |name| try executor.graph.edgesOfType(id, step.direction, name) else try executor.graph.edgesOf(id, step.direction);
+            var edges = if (options.edge_type) |name| try executor.graph.edgesOfType(entry.node, step.direction, name) else try executor.graph.edgesOf(entry.node, step.direction);
             defer edges.deinit();
             while (try edges.next()) |edge| {
-                const other = nodes.index.get(edge.neighbour) orelse continue;
-                if (settled[other]) continue;
+                const known = try seen.getOrPut(allocator, edge.neighbour);
+                if (!known.found_existing) {
+                    known.value_ptr.* = if (try takesPart(executor, edge.neighbour, options.label)) .{ .distance = std.math.inf(f64) } else null;
+                }
+                if (known.value_ptr.* == null) continue;
+                const other = &known.value_ptr.*.?;
+                // Before the settled check: a negative weight on a relationship
+                // back to a settled node would otherwise go unnoticed.
                 const cost = try relationshipCost(executor, edge.relationship, options.weight);
+                if (other.settled) continue;
                 const candidate = entry.distance + cost;
-                if (candidate >= distance[other]) continue;
-                distance[other] = candidate;
-                if (target_position != null) {
+                if (candidate >= other.distance) continue;
+                other.distance = candidate;
+                if (options.target != null) {
                     const forward = step.direction == .out;
-                    steps[other] = .{ .from = entry.position, .relationship = .{
+                    other.step = .{ .from = entry.node, .relationship = .{
                         .id = edge.relationship,
-                        .src = if (forward) id else edge.neighbour,
-                        .dst = if (forward) edge.neighbour else id,
-                        .edge_type = try executor.allocator.dupe(u8, edge.edge_type),
+                        .src = if (forward) entry.node else edge.neighbour,
+                        .dst = if (forward) edge.neighbour else entry.node,
+                        .edge_type = try allocator.dupe(u8, edge.edge_type),
                     } };
                 }
-                try queue.push(executor.allocator, .{ .distance = candidate, .position = other });
+                try queue.push(allocator, .{ .distance = candidate, .node = edge.neighbour });
             }
         }
     }
 
-    if (target_position) |position| {
-        if (!settled[position]) return;
+    if (options.target) |target| {
+        const reached = (seen.get(target) orelse return) orelse return;
+        if (!reached.settled) return;
         var path_nodes = std.ArrayList(u64).empty;
         var path_relationships = std.ArrayList(Relationship).empty;
-        var at = position;
-        try path_nodes.append(executor.allocator, nodes.ids[at]);
-        while (steps[at]) |step| {
-            try path_relationships.append(executor.allocator, step.relationship);
+        var at = target;
+        try path_nodes.append(allocator, at);
+        while (seen.get(at).?.?.step) |step| {
+            try path_relationships.append(allocator, step.relationship);
             at = step.from;
-            try path_nodes.append(executor.allocator, nodes.ids[at]);
+            try path_nodes.append(allocator, at);
         }
         std.mem.reverse(u64, path_nodes.items);
         std.mem.reverse(Relationship, path_relationships.items);
         try emit.row(emit.context, &.{
-            .{ .node = nodes.ids[position] },
-            distanceValue(distance[position], options.weight),
+            .{ .node = target },
+            distanceValue(reached.distance, options.weight),
             .{ .path = .{ .nodes = path_nodes.items, .relationships = path_relationships.items } },
         });
         return;
     }
-    for (nodes.ids, distance, settled) |id, reached, done| {
-        if (!done) continue;
-        try emit.row(emit.context, &.{ .{ .node = id }, distanceValue(reached, options.weight), .null });
+    var settled = std.ArrayList(NodeId).empty;
+    var entries = seen.iterator();
+    while (entries.next()) |entry| {
+        if (entry.value_ptr.*) |reached| {
+            if (reached.settled) try settled.append(allocator, entry.key_ptr.*);
+        }
     }
+    std.mem.sort(NodeId, settled.items, {}, std.sort.asc(NodeId));
+    for (settled.items) |id| {
+        try emit.row(emit.context, &.{ .{ .node = id }, distanceValue(seen.get(id).?.?.distance, options.weight), .null });
+    }
+}
+
+/// Whether `id` is a node the algorithm may use: it exists and, when a
+/// label is given, has it.
+fn takesPart(executor: *Executor, id: NodeId, label: ?[]const u8) ExecutionError!bool {
+    if (label) |name| return executor.graph.hasLabel(id, name);
+    return executor.graph.hasNode(id);
 }
 
 fn distanceValue(distance: f64, weight: ?[]const u8) Value {
@@ -447,7 +483,9 @@ fn stringOption(executor: *Executor, option: anytype) ExecutionError![]const u8 
 // community, so the same graph always gives the same answer.
 // ---------------------------------------------------------------------------
 
-/// Gains closer than this count as equal.
+/// How much a gain may differ and still count as equal, as a fraction of the
+/// node's strength: gains are sums of weights, so an absolute tolerance would
+/// make the result depend on the scale of the weights.
 const gain_tolerance: f64 = 1e-12;
 
 /// A weighted undirected graph in compressed form. `strength` of a node is
@@ -571,15 +609,16 @@ fn moveNodes(allocator: std.mem.Allocator, level: Level, partition: []u32, resol
                 link[community] += level.weight[slot];
             }
             total[own] -= strength;
+            const tolerance = gain_tolerance * strength;
             var best = own;
             var best_gain = link[own] - resolution * strength * total[own] / two_m;
             for (touched[0..touched_count]) |community| {
                 if (community == own) continue;
                 const gain = link[community] - resolution * strength * total[community] / two_m;
-                if (gain > best_gain + gain_tolerance) {
+                if (gain > best_gain + tolerance) {
                     best = community;
                     best_gain = gain;
-                } else if (best != own and @abs(gain - best_gain) <= gain_tolerance and community < best) {
+                } else if (best != own and @abs(gain - best_gain) <= tolerance and community < best) {
                     best = community;
                 }
             }
@@ -651,13 +690,14 @@ fn refine(allocator: std.mem.Allocator, level: Level, partition: []const u32, re
         }
         var best: ?u32 = null;
         var best_gain: f64 = 0;
+        const tolerance = gain_tolerance * strength;
         for (touched[0..touched_count]) |sub| {
             if (sub == refined[node] or !(link[sub] > 0)) continue;
             const others = community_strength[community] - sub_strength[sub];
             if (outward[sub] < resolution * sub_strength[sub] * others / two_m) continue;
             const gain = link[sub] - resolution * strength * sub_strength[sub] / two_m;
-            if (gain < -gain_tolerance) continue;
-            if (best == null or gain > best_gain + gain_tolerance or (@abs(gain - best_gain) <= gain_tolerance and sub < best.?)) {
+            if (gain < -tolerance) continue;
+            if (best == null or gain > best_gain + tolerance or (@abs(gain - best_gain) <= tolerance and sub < best.?)) {
                 best = sub;
                 best_gain = gain;
             }
@@ -817,6 +857,6 @@ fn communities(executor: *Executor, arguments: []const Value, emit: Emit, name: 
     }
     const quality = try modularity(allocator, base, key, options.resolution, two_m);
     for (nodes.ids, key) |id, community| {
-        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = @intCast(nodes.ids[name_of[community]]) }, .{ .float = quality } });
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = try integerId(executor, nodes.ids[name_of[community]]) }, .{ .float = quality } });
     }
 }

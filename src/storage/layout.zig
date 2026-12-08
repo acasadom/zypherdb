@@ -196,6 +196,11 @@ pub const max_name_length = 1024;
 /// The most labels a node can have (a record counts them in a u16).
 pub const max_labels = std.math.maxInt(u16);
 
+/// The largest node id a caller can choose (`Graph.addNode`). Ids show up as
+/// signed 64-bit integers (`id(n)`, the results of algorithms), so a larger
+/// one could not be shown. Generated ids never get near it.
+pub const max_node_id: u64 = std.math.maxInt(i64);
+
 /// The longest stored value, in bytes: a record with all its properties, a
 /// relationship's property. A replica holds a write whole while it applies
 /// it (change_log.zig), so a write may not be any size; records and list

@@ -206,7 +206,8 @@ Direct writes, each its own transaction unless inside `write()`:
 
 - `allocate_node_id() -> int` — a fresh node id, never handed out before.
 - `add_node(id, label="")` — a node with that id (and label), if it does not exist; adds the label
-  if it does. Ids chosen by the caller are reserved: `allocate_node_id` will not return them.
+  if it does. Ids chosen by the caller are reserved: `allocate_node_id` will not return them. An id
+  above 2^63 - 1 raises `ValueError`: ids appear as signed integers (`id(n)`).
 - `add_edge(source, target, type) -> int` — a relationship from node `source` to node `target`,
   and its id; both must exist (`NodeNotFoundError` otherwise). Each call adds one, even between
   nodes already joined by a relationship of that type.

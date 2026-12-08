@@ -373,3 +373,111 @@ test "dijkstra refuses bad weights and bad options" {
     try expectQueryError(&ast, &g, "MATCH (s:P) CALL algo.dijkstra({source: s, direction: 'up'}) YIELD node RETURN node", error.InvalidExpression);
     try expectQueryError(&ast, &g, "MATCH (s:P) CALL algo.dijkstra({source: 1}) YIELD node RETURN node", error.TypeMismatch);
 }
+
+test "a node id above 2^63 - 1 is refused at creation" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+
+    try g.addNode(std.math.maxInt(i64), "Edge");
+    try testing.expectError(error.NodeIdTooLarge, g.addNode(@as(u64, std.math.maxInt(i64)) + 1, "Imported"));
+    try testing.expectError(error.NodeIdTooLarge, g.addNode(std.math.maxInt(u64), ""));
+    try testing.expect(!try g.hasNode(@as(u64, std.math.maxInt(i64)) + 1));
+}
+
+test "id() and the algorithms refuse a stored id above 2^63 - 1 instead of crashing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (a:P)-[:R]->(b:P)", &.{});
+    // A database made before the limit existed: write the record the way
+    // an older version did, around `addNode`.
+    try store.putNode(@as(u64, std.math.maxInt(i64)) + 10, "");
+
+    try expectQueryError(&ast, &g, "MATCH (n) RETURN id(n)", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.weaklyConnectedComponents() YIELD node, component RETURN node, component", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.louvain() YIELD node, community RETURN node, community", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.leiden() YIELD node, community RETURN node, community", error.InvalidExpression);
+}
+
+test "dijkstra refuses a negative weight on a relationship back to a settled node" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // a -> b costs 1, a -> c costs 2, and c -> b costs -3: once b is settled
+    // the search must still look at c -> b, not skip it. (With a target, a
+    // relationship the search stops before reaching is not looked at.)
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}),
+        \\       (d:P {n: 'd'}), (a)-[:R {w: 1}]->(b), (a)-[:R {w: 2}]->(c), (c)-[:R {w: -3}]->(b), (b)-[:R {w: 5}]->(d)
+    , &.{});
+
+    try expectQueryError(&ast, &g, "MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s, weight: 'w'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g,
+        \\MATCH (s:P {n: 'a'}), (t:P {n: 'd'}) CALL algo.dijkstra({source: s, target: t, weight: 'w'}) YIELD node RETURN node
+    , error.InvalidExpression);
+}
+
+test "dijkstra finds the same paths however many nodes lie outside its reach" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'})-[:R]->(b:P {n: 'b'})-[:R]->(c:P {n: 'c'}), (a)-[:R]->(x:Q {n: 'x'})-[:R]->(c)
+    , &.{});
+    try expectQuery(&ast, &g, "UNWIND range(1, 500) AS i CREATE (:P {n: 'far'})", &.{});
+
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}) CALL algo.dijkstra({source: s}) YIELD node, distance
+        \\RETURN node.n, distance ORDER BY distance, node.n
+    , &.{ &.{ string("a"), int(0) }, &.{ string("b"), int(1) }, &.{ string("x"), int(1) }, &.{ string("c"), int(2) } });
+    // The label leaves x out, so c is reached only through b.
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P {n: 'a'}), (t:P {n: 'c'}) CALL algo.dijkstra({source: s, target: t, label: 'P'}) YIELD distance, path
+        \\RETURN distance, [n IN nodes(path) | n.n]
+    , &.{&.{ int(2), .{ .list = &.{ string("a"), string("b"), string("c") } } }});
+}
+
+test "louvain and leiden give the same partition at any scale of the weights" {
+    inline for (.{ "algo.louvain", "algo.leiden" }) |procedure| {
+        inline for (.{ "1", "1e-13", "1e9" }) |scale| {
+            var tmp = testing.tmpDir(.{});
+            defer tmp.cleanup();
+            var path_buffer: [256]u8 = undefined;
+            var store = try openStore(&tmp, &path_buffer);
+            defer store.deinit();
+            var g = Graph.init(&store, testing.allocator);
+            var ast = Ast.init(testing.allocator);
+            defer ast.deinit();
+            // Two triangles joined by a bridge, one tenth of the triangle weight.
+            try expectQuery(&ast, &g, "CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}), (e:P {n: 'e'}), (f:P {n: 'f'}), " ++
+                "(a)-[:R {w: " ++ scale ++ "}]->(b), (b)-[:R {w: " ++ scale ++ "}]->(c), (c)-[:R {w: " ++ scale ++ "}]->(a), " ++
+                "(d)-[:R {w: " ++ scale ++ "}]->(e), (e)-[:R {w: " ++ scale ++ "}]->(f), (f)-[:R {w: " ++ scale ++ "}]->(d), " ++
+                "(c)-[:R {w: " ++ scale ++ " * 0.1}]->(d)", &.{});
+            try expectQuery(&ast, &g, "CALL " ++ procedure ++ "({weight: 'w'}) YIELD node, community " ++
+                \\RETURN node.n, community ORDER BY node.n
+            , &.{
+                &.{ string("a"), int(0) }, &.{ string("b"), int(0) }, &.{ string("c"), int(0) },
+                &.{ string("d"), int(3) }, &.{ string("e"), int(3) }, &.{ string("f"), int(3) },
+            });
+        }
+    }
+}

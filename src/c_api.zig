@@ -394,7 +394,7 @@ pub const RETURN_TOO_LARGE: c_int = 5;
 /// The return code of a failed write; a constraint violation's message
 /// goes to the context's diagnostic.
 fn writeFailure(context: *Context, err: anyerror) c_int {
-    if (err == error.ValueTooLarge or err == error.TooManyLabels) return RETURN_TOO_LARGE;
+    if (err == error.ValueTooLarge or err == error.TooManyLabels or err == error.NodeIdTooLarge) return RETURN_TOO_LARGE;
     if (err != error.ConstraintViolation) return RETURN_STORAGE_ERROR;
     context.diagnostic.set(.constraint_violation, 0, "{s}", .{context.graph.violationMessage()});
     return RETURN_CONSTRAINT_VIOLATION;

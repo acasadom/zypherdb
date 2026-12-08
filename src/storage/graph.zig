@@ -163,6 +163,7 @@ pub const Graph = struct {
     /// an unlabeled node). Idempotent. A non-empty label also writes the label
     /// index entries so `nodesWithLabel` can find it.
     pub fn addNode(self: *Graph, id: NodeId, label: []const u8) StorageError!void {
+        if (id > layout.max_node_id) return error.NodeIdTooLarge;
         if (!try self.hasNode(id)) {
             try self.writeRecord(id, "");
             // A caller-chosen id is never handed out by `allocateNodeId` later.
