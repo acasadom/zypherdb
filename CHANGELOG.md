@@ -38,6 +38,15 @@
   result. Leiden guarantees that every community is connected; Louvain does not. Neither is
   random: the same graph always gives the same result. Memory grows with the number of
   relationships, since these algorithms keep a weighted copy of the adjacency.
+- **Betweenness centrality.** `CALL algo.betweenness({label, type, direction, weight, samples})
+  YIELD node, score` gives each node its share of the shortest paths between other nodes. All
+  options are optional: `label` and `type` limit the nodes and relationships that take part,
+  `direction` is `'out'` (default), `'in'` or `'both'` (no direction, each pair counts once),
+  and `weight` names a relationship property with its cost (greater than 0; without it every
+  relationship costs 1). `samples` searches from that many nodes only, chosen the same way every
+  time, and scales the scores to estimate the exact ones. Parallel relationships are distinct
+  paths. Rows come in node-id order and scores are not normalised. Memory grows with the number
+  of relationships, since the algorithm keeps a copy of the adjacency.
 
 ### Fixed
 

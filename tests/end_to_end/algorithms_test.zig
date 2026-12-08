@@ -481,3 +481,158 @@ test "louvain and leiden give the same partition at any scale of the weights" {
         }
     }
 }
+
+test "betweenness counts the shortest paths through each node, following direction" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (:P {n: 'a'})-[:R]->(:P {n: 'b'})-[:R]->(:P {n: 'c'})-[:R]->(:P {n: 'd'})", &.{});
+
+    const expected: []const []const Value = &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(2) },
+        &.{ string("c"), float(2) }, &.{ string("d"), float(0) },
+    };
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score RETURN node.n, score", expected);
+    try expectQuery(&ast, &g, "CALL algo.betweenness({direction: 'in'}) YIELD node, score RETURN node.n, score", expected);
+    // Undirected: each pair counts once, not once from each end.
+    try expectQuery(&ast, &g, "CALL algo.betweenness({direction: 'both'}) YIELD node, score RETURN node.n, score", expected);
+}
+
+test "betweenness splits a pair between its shortest paths, and parallel relationships are distinct paths" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}), (d:P {n: 'd'}),
+        \\       (a)-[:R]->(b)-[:R]->(d), (a)-[:R]->(c)-[:R]->(d), (b)-[:R]->(b)
+    , &.{});
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) },   &.{ string("b"), float(0.5) },
+        &.{ string("c"), float(0.5) }, &.{ string("d"), float(0) },
+    });
+
+    try expectQuery(&ast, &g, "MATCH (a:P {n: 'a'}), (b:P {n: 'b'}) CREATE (a)-[:R]->(b)", &.{});
+    try expectQuery(&ast, &g,
+        \\CALL algo.betweenness() YIELD node, score
+        \\RETURN node.n, abs(score - CASE node.n WHEN 'b' THEN 2.0 / 3.0 WHEN 'c' THEN 1.0 / 3.0 ELSE 0.0 END) < 1e-12
+    , &.{
+        &.{ string("a"), boolean(true) }, &.{ string("b"), boolean(true) },
+        &.{ string("c"), boolean(true) }, &.{ string("d"), boolean(true) },
+    });
+}
+
+test "betweenness of a star's centre counts every pair of leaves" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (c:P {n: 'centre'}) WITH c UNWIND range(1, 4) AS i CREATE (c)-[:R]->(:P {n: 'leaf'})", &.{});
+    try expectQuery(&ast, &g, "CALL algo.betweenness({direction: 'both'}) YIELD node, score RETURN node.n, sum(score)", &.{
+        &.{ string("centre"), float(6) }, &.{ string("leaf"), float(0) },
+    });
+    // Directed outwards, no leaf reaches another.
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score RETURN sum(score)", &.{&.{float(0)}});
+}
+
+test "betweenness with weights uses the cheapest paths and splits ties" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P {n: 'a'}), (b:P {n: 'b'}), (c:P {n: 'c'}),
+        \\       (a)-[:R {w: 1}]->(b)-[:R {w: 1.5}]->(c), (a)-[:S {w: 3}]->(c)
+    , &.{});
+    try expectQuery(&ast, &g, "CALL algo.betweenness({weight: 'w'}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(1) }, &.{ string("c"), float(0) },
+    });
+    try expectQuery(&ast, &g, "MATCH ()-[r:S]->() SET r.w = 2.5", &.{});
+    try expectQuery(&ast, &g, "CALL algo.betweenness({weight: 'w'}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(0.5) }, &.{ string("c"), float(0) },
+    });
+    // Without weights the direct relationship is the only shortest path.
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score RETURN sum(score)", &.{&.{float(0)}});
+    // Only R relationships: the one way from a to c goes through b.
+    try expectQuery(&ast, &g, "CALL algo.betweenness({type: 'R'}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(1) }, &.{ string("c"), float(0) },
+    });
+}
+
+test "betweenness leaves out nodes without the label, and the paths through them" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (:P {n: 'a'})-[:R]->(:P {n: 'b'})-[:R]->(:Q {n: 'x'})-[:R]->(:P {n: 'c'})", &.{});
+    try expectQuery(&ast, &g, "CALL algo.betweenness({label: 'P'}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(0) }, &.{ string("c"), float(0) },
+    });
+}
+
+test "betweenness with samples searches from evenly spread sources and scales the scores" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (:P {n: 'a'})-[:R]->(:P {n: 'b'})-[:R]->(:P {n: 'c'})-[:R]->(:P {n: 'd'})", &.{});
+    // As many samples as nodes, or more, is exact.
+    try expectQuery(&ast, &g, "CALL algo.betweenness({samples: 10}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(2) },
+        &.{ string("c"), float(2) }, &.{ string("d"), float(0) },
+    });
+    // Sources a and c: from a, b lies on 2 paths and c on 1; from c, none. Scaled by 4 / 2.
+    try expectQuery(&ast, &g, "CALL algo.betweenness({samples: 2}) YIELD node, score RETURN node.n, score", &.{
+        &.{ string("a"), float(0) }, &.{ string("b"), float(4) },
+        &.{ string("c"), float(2) }, &.{ string("d"), float(0) },
+    });
+}
+
+test "betweenness rejects bad options and weights" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    try expectQuery(&ast, &g, "CREATE (:P)-[:Z {w: 0}]->(:P)-[:N {w: -1}]->(:P)-[:T {w: 'x'}]->(:P)-[:S]->(:P)", &.{});
+    // Directed path of 5 nodes: the middle three lie on 3, 4 and 3 paths.
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score RETURN sum(score)", &.{&.{float(10)}});
+    try expectQueryError(&ast, &g, "CALL algo.betweenness(1) YIELD node RETURN node", error.TypeMismatch);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({colour: 'red'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({direction: 'up'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({samples: 0}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({samples: 1.5}) YIELD node RETURN node", error.InvalidExpression);
+    // A weight of 0, negative, not a number, or missing.
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({weight: 'w', type: 'Z'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({weight: 'w', type: 'N'}) YIELD node RETURN node", error.InvalidExpression);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({weight: 'w', type: 'T'}) YIELD node RETURN node", error.TypeMismatch);
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({weight: 'w', type: 'S'}) YIELD node RETURN node", error.InvalidExpression);
+}
