@@ -35,41 +35,46 @@ const PageRankOptions = struct {
 /// node without outgoing relationships shares its score among all nodes.
 pub fn pageRank(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
     const options = try pageRankOptions(executor, arguments);
-    const nodes = try participants(executor, options.label);
+    // Working memory of this call only: a CALL run once per input row must
+    // not pile up in the query's arena.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const allocator = scratch.allocator();
+    const nodes = try participants(executor, allocator, options.label);
     if (nodes.ids.len == 0) return;
     const count = nodes.ids.len;
     const count_float: f64 = @floatFromInt(count);
 
-    // One scan of the relationships: each node's out-degree among the nodes that take part.
-    const out_degree = try executor.allocator.alloc(u32, count);
-    @memset(out_degree, 0);
-    for (nodes.ids, out_degree) |id, *degree| {
+    // One scan of the relationships, kept in memory for every iteration:
+    // each node's targets among the nodes that take part, by position.
+    const offsets = try allocator.alloc(u32, count + 1);
+    var targets = std.ArrayList(u32).empty;
+    for (nodes.ids, 0..) |id, position| {
+        offsets[position] = @intCast(targets.items.len);
         var edges = try outgoing(executor, id, options.edge_type);
         defer edges.deinit();
         while (try edges.next()) |edge| {
-            if (nodes.index.contains(edge.neighbour)) degree.* += 1;
+            if (nodes.index.get(edge.neighbour)) |target| try targets.append(allocator, target);
         }
     }
+    offsets[count] = @intCast(targets.items.len);
 
-    var scores = try executor.allocator.alloc(f64, count);
-    var next = try executor.allocator.alloc(f64, count);
+    var scores = try allocator.alloc(f64, count);
+    var next = try allocator.alloc(f64, count);
     @memset(scores, 1.0 / count_float);
 
     const damping = options.damping;
     for (0..options.iterations) |_| {
         var dangling: f64 = 0;
-        for (scores, out_degree) |score, degree| {
-            if (degree == 0) dangling += score;
+        for (scores, 0..) |score, position| {
+            if (offsets[position] == offsets[position + 1]) dangling += score;
         }
         @memset(next, (1.0 - damping) / count_float + damping * dangling / count_float);
-        for (nodes.ids, scores, out_degree) |id, score, degree| {
-            if (degree == 0) continue;
-            const share = damping * score / @as(f64, @floatFromInt(degree));
-            var edges = try outgoing(executor, id, options.edge_type);
-            defer edges.deinit();
-            while (try edges.next()) |edge| {
-                if (nodes.index.get(edge.neighbour)) |position| next[position] += share;
-            }
+        for (scores, 0..) |score, position| {
+            const out = targets.items[offsets[position]..offsets[position + 1]];
+            if (out.len == 0) continue;
+            const share = damping * score / @as(f64, @floatFromInt(out.len));
+            for (out) |target| next[target] += share;
         }
         std.mem.swap([]f64, &scores, &next);
     }
@@ -99,13 +104,17 @@ pub fn weaklyConnectedComponents(executor: *Executor, arguments: []const Value, 
             }
         }
     }
-    const nodes = try participants(executor, label);
+    // Working memory of this call only: a CALL run once per input row must
+    // not pile up in the query's arena.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const nodes = try participants(executor, scratch.allocator(), label);
     if (nodes.ids.len == 0) return;
 
     // Union-find over positions. Every relationship shows up once as an
     // outgoing one, so scanning those joins both ends. The smaller position
     // (= smaller id, as positions follow ascending ids) always becomes the root.
-    const parent = try executor.allocator.alloc(u32, nodes.ids.len);
+    const parent = try scratch.allocator().alloc(u32, nodes.ids.len);
     for (parent, 0..) |*slot, position| slot.* = @intCast(position);
     for (nodes.ids, 0..) |id, position| {
         var edges = try outgoing(executor, id, edge_type);
@@ -164,7 +173,11 @@ pub fn nodeDegree(executor: *Executor, arguments: []const Value, emit: Emit) Exe
             }
         }
     }
-    const nodes = try participants(executor, label);
+    // Working memory of this call only: a CALL run once per input row must
+    // not pile up in the query's arena.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const nodes = try participants(executor, scratch.allocator(), label);
     const directions = [_]struct { enabled: bool, direction: Direction }{
         .{ .enabled = count_out, .direction = .out },
         .{ .enabled = count_in, .direction = .in },
@@ -265,7 +278,7 @@ pub fn dijkstra(executor: *Executor, arguments: []const Value, emit: Emit) Execu
                 const other = &known.value_ptr.*.?;
                 // Before the settled check: a negative weight on a relationship
                 // back to a settled node would otherwise go unnoticed.
-                const cost = try relationshipCost(executor, edge.relationship, options.weight);
+                const cost = try relationshipCost(executor, allocator, edge.relationship, options.weight);
                 if (other.settled) continue;
                 const candidate = entry.distance + cost;
                 if (candidate >= other.distance) continue;
@@ -329,9 +342,9 @@ fn distanceValue(distance: f64, weight: ?[]const u8) Value {
     return if (weight == null) .{ .int = @intFromFloat(distance) } else .{ .float = distance };
 }
 
-fn relationshipCost(executor: *Executor, relationship: u64, weight: ?[]const u8) ExecutionError!f64 {
+fn relationshipCost(executor: *Executor, allocator: std.mem.Allocator, relationship: u64, weight: ?[]const u8) ExecutionError!f64 {
     const name = weight orelse return 1;
-    const value = (try executor.graph.getEdgeProperty(relationship, name, executor.allocator)) orelse {
+    const value = (try executor.graph.getEdgeProperty(relationship, name, allocator)) orelse {
         executor.fail(.invalid_expression, "relationship {d} has no property '{s}' to use as its weight", .{ relationship, name });
         return error.InvalidExpression;
     };
@@ -413,13 +426,13 @@ const Participants = struct {
     index: std.AutoHashMapUnmanaged(NodeId, u32),
 };
 
-fn participants(executor: *Executor, label: ?[]const u8) ExecutionError!Participants {
+fn participants(executor: *Executor, allocator: std.mem.Allocator, label: ?[]const u8) ExecutionError!Participants {
     var ids = std.ArrayList(NodeId).empty;
     var iterator = if (label) |name| try executor.graph.nodesWithLabel(name) else try executor.graph.allNodes();
     defer iterator.deinit();
-    while (try iterator.next()) |id| try ids.append(executor.allocator, id);
+    while (try iterator.next()) |id| try ids.append(allocator, id);
     var index = std.AutoHashMapUnmanaged(NodeId, u32).empty;
-    try index.ensureTotalCapacity(executor.allocator, @intCast(ids.items.len));
+    try index.ensureTotalCapacity(allocator, @intCast(ids.items.len));
     for (ids.items, 0..) |id, position| index.putAssumeCapacity(id, @intCast(position));
     return .{ .ids = ids.items, .index = index };
 }
@@ -791,9 +804,13 @@ pub fn leiden(executor: *Executor, arguments: []const Value, emit: Emit) Executi
 
 fn communities(executor: *Executor, arguments: []const Value, emit: Emit, name: []const u8, with_refinement: bool) ExecutionError!void {
     const options = try communityOptions(executor, arguments, name);
-    const nodes = try participants(executor, options.label);
+    // Working memory of this call only: a CALL run once per input row must
+    // not pile up in the query's arena.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const allocator = scratch.allocator();
+    const nodes = try participants(executor, allocator, options.label);
     if (nodes.ids.len == 0) return;
-    const allocator = executor.allocator;
     const count = nodes.ids.len;
 
     // Level 0: relationships between the nodes that take part. A loop adds
@@ -806,7 +823,7 @@ fn communities(executor: *Executor, arguments: []const Value, emit: Emit, name: 
         defer edges.deinit();
         while (try edges.next()) |edge| {
             const other = nodes.index.get(edge.neighbour) orelse continue;
-            const weight = try relationshipCost(executor, edge.relationship, options.weight);
+            const weight = try relationshipCost(executor, allocator, edge.relationship, options.weight);
             if (other == position) {
                 inside[position] += 2 * weight;
             } else {
@@ -880,6 +897,13 @@ const BetweennessOptions = struct {
     samples: ?usize = null,
 };
 
+/// log(e^a + e^b) without leaving f64's range; -inf stands for a count of 0.
+fn logarithmSum(a: f64, b: f64) f64 {
+    const high = @max(a, b);
+    if (high == -std.math.inf(f64)) return high;
+    return high + std.math.log1p(@exp(@min(a, b) - high));
+}
+
 fn betweennessOptions(executor: *Executor, arguments: []const Value) ExecutionError!BetweennessOptions {
     var options = BetweennessOptions{};
     if (arguments.len == 0) return options;
@@ -931,8 +955,7 @@ const Adjacency = struct {
     cost: []f64,
 };
 
-fn betweennessAdjacency(executor: *Executor, nodes: Participants, options: BetweennessOptions) ExecutionError!Adjacency {
-    const allocator = executor.allocator;
+fn betweennessAdjacency(executor: *Executor, allocator: std.mem.Allocator, nodes: Participants, options: BetweennessOptions) ExecutionError!Adjacency {
     const offsets = try allocator.alloc(u32, nodes.ids.len + 1);
     var neighbour = std.ArrayList(u32).empty;
     var cost = std.ArrayList(f64).empty;
@@ -948,7 +971,7 @@ fn betweennessAdjacency(executor: *Executor, nodes: Participants, options: Betwe
             defer edges.deinit();
             while (try edges.next()) |edge| {
                 const other = nodes.index.get(edge.neighbour) orelse continue;
-                const weight = try relationshipCost(executor, edge.relationship, options.weight);
+                const weight = try relationshipCost(executor, allocator, edge.relationship, options.weight);
                 // Zero-cost cycles would give a node infinitely many shortest paths.
                 if (weight == 0) {
                     executor.fail(.invalid_expression, "the weight '{s}' of relationship {d} must be greater than 0 for algo.betweenness()", .{ options.weight.?, edge.relationship });
@@ -981,11 +1004,15 @@ fn nearestPositionFirst(_: void, a: PositionEntry, b: PositionEntry) std.math.Or
 /// the scores are scaled up by nodes / samples.
 pub fn betweenness(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
     const options = try betweennessOptions(executor, arguments);
-    const nodes = try participants(executor, options.label);
+    // Working memory of this call only: a CALL run once per input row must
+    // not pile up in the query's arena.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const allocator = scratch.allocator();
+    const nodes = try participants(executor, allocator, options.label);
     const count = nodes.ids.len;
     if (count == 0) return;
-    const allocator = executor.allocator;
-    const adjacency = try betweennessAdjacency(executor, nodes, options);
+    const adjacency = try betweennessAdjacency(executor, allocator, nodes, options);
 
     const score = try allocator.alloc(f64, count);
     @memset(score, 0);
@@ -1044,6 +1071,21 @@ pub fn betweenness(executor: *Executor, arguments: []const Value, emit: Emit) Ex
                 if (distance[at] + adjacency.cost[slot] == distance[next]) paths[next] += paths[at];
             }
         }
+        // Counts past f64's range (about 2^1024 paths) are counted again as
+        // logarithms; only ratios of counts are used below.
+        const logarithmic = for (order.items) |at| {
+            if (std.math.isInf(paths[at])) break true;
+        } else false;
+        if (logarithmic) {
+            for (order.items) |at| paths[at] = -std.math.inf(f64);
+            paths[source] = 0;
+            for (order.items) |at| {
+                for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
+                    const next = adjacency.neighbour[slot];
+                    if (distance[at] + adjacency.cost[slot] == distance[next]) paths[next] = logarithmSum(paths[next], paths[at]);
+                }
+            }
+        }
         // Accumulate dependencies in reverse order.
         var index = order.items.len;
         while (index > 0) {
@@ -1052,7 +1094,10 @@ pub fn betweenness(executor: *Executor, arguments: []const Value, emit: Emit) Ex
             var sum: f64 = 0;
             for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
                 const next = adjacency.neighbour[slot];
-                if (distance[at] + adjacency.cost[slot] == distance[next]) sum += paths[at] / paths[next] * (1 + dependency[next]);
+                if (distance[at] + adjacency.cost[slot] == distance[next]) {
+                    const share = if (logarithmic) @exp(paths[at] - paths[next]) else paths[at] / paths[next];
+                    sum += share * (1 + dependency[next]);
+                }
             }
             dependency[at] = sum;
             if (at != source) score[at] += sum;
