@@ -860,3 +860,214 @@ fn communities(executor: *Executor, arguments: []const Value, emit: Emit, name: 
         try emit.row(emit.context, &.{ .{ .node = id }, .{ .int = try integerId(executor, nodes.ids[name_of[community]]) }, .{ .float = quality } });
     }
 }
+
+// ---------------------------------------------------------------------------
+// Betweenness centrality (Brandes).
+//
+// Every source node runs a full shortest-path search, so each relationship is
+// read once per source. Reading them from storage that often would dominate
+// the cost, so this algorithm, like Louvain and Leiden, keeps a copy of the
+// adjacency in memory (one entry per relationship end it may cross).
+// ---------------------------------------------------------------------------
+
+const BetweennessOptions = struct {
+    label: ?[]const u8 = null,
+    edge_type: ?[]const u8 = null,
+    weight: ?[]const u8 = null,
+    follow_out: bool = true,
+    follow_in: bool = false,
+    /// How many source nodes to search from; null: all of them (exact).
+    samples: ?usize = null,
+};
+
+fn betweennessOptions(executor: *Executor, arguments: []const Value) ExecutionError!BetweennessOptions {
+    var options = BetweennessOptions{};
+    if (arguments.len == 0) return options;
+    if (arguments[0] != .map) {
+        executor.fail(.type_mismatch, "algo.betweenness() takes its options as a map: {{label, type, direction, weight, samples}}", .{});
+        return error.TypeMismatch;
+    }
+    for (arguments[0].map) |option| {
+        if (std.mem.eql(u8, option.key, "label")) {
+            options.label = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "type")) {
+            options.edge_type = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "weight")) {
+            options.weight = try stringOption(executor, option);
+        } else if (std.mem.eql(u8, option.key, "direction")) {
+            const name = try stringOption(executor, option);
+            if (std.mem.eql(u8, name, "out")) {
+                options.follow_out = true;
+                options.follow_in = false;
+            } else if (std.mem.eql(u8, name, "in")) {
+                options.follow_out = false;
+                options.follow_in = true;
+            } else if (std.mem.eql(u8, name, "both")) {
+                options.follow_out = true;
+                options.follow_in = true;
+            } else {
+                executor.fail(.invalid_expression, "the option 'direction' must be 'out', 'in' or 'both'", .{});
+                return error.InvalidExpression;
+            }
+        } else if (std.mem.eql(u8, option.key, "samples")) {
+            if (option.value != .int or option.value.int < 1) {
+                executor.fail(.invalid_expression, "the option 'samples' must be an integer of at least 1", .{});
+                return error.InvalidExpression;
+            }
+            options.samples = std.math.cast(usize, option.value.int) orelse std.math.maxInt(usize);
+        } else {
+            executor.fail(.invalid_expression, "unknown option '{s}' (expected label, type, direction, weight, samples)", .{option.key});
+            return error.InvalidExpression;
+        }
+    }
+    return options;
+}
+
+/// The relationships a search may cross, by position of the node it stands
+/// on: `neighbour[offsets[i]..offsets[i + 1]]` and their costs.
+const Adjacency = struct {
+    offsets: []u32,
+    neighbour: []u32,
+    cost: []f64,
+};
+
+fn betweennessAdjacency(executor: *Executor, nodes: Participants, options: BetweennessOptions) ExecutionError!Adjacency {
+    const allocator = executor.allocator;
+    const offsets = try allocator.alloc(u32, nodes.ids.len + 1);
+    var neighbour = std.ArrayList(u32).empty;
+    var cost = std.ArrayList(f64).empty;
+    const directions = [_]struct { enabled: bool, direction: Direction }{
+        .{ .enabled = options.follow_out, .direction = .out },
+        .{ .enabled = options.follow_in, .direction = .in },
+    };
+    for (nodes.ids, 0..) |id, position| {
+        offsets[position] = @intCast(neighbour.items.len);
+        for (directions) |step| {
+            if (!step.enabled) continue;
+            var edges = if (options.edge_type) |name| try executor.graph.edgesOfType(id, step.direction, name) else try executor.graph.edgesOf(id, step.direction);
+            defer edges.deinit();
+            while (try edges.next()) |edge| {
+                const other = nodes.index.get(edge.neighbour) orelse continue;
+                const weight = try relationshipCost(executor, edge.relationship, options.weight);
+                // Zero-cost cycles would give a node infinitely many shortest paths.
+                if (weight == 0) {
+                    executor.fail(.invalid_expression, "the weight '{s}' of relationship {d} must be greater than 0 for algo.betweenness()", .{ options.weight.?, edge.relationship });
+                    return error.InvalidExpression;
+                }
+                // A loop is never part of a shortest path.
+                if (other == position) continue;
+                try neighbour.append(allocator, other);
+                try cost.append(allocator, weight);
+            }
+        }
+    }
+    offsets[nodes.ids.len] = @intCast(neighbour.items.len);
+    return .{ .offsets = offsets, .neighbour = neighbour.items, .cost = cost.items };
+}
+
+const PositionEntry = struct { distance: f64, position: u32 };
+
+fn nearestPositionFirst(_: void, a: PositionEntry, b: PositionEntry) std.math.Order {
+    const by_distance = std.math.order(a.distance, b.distance);
+    return if (by_distance == .eq) std.math.order(a.position, b.position) else by_distance;
+}
+
+/// `algo.betweenness({label, type, direction, weight, samples})`: for each
+/// node that takes part, in node-id order, how many shortest paths between
+/// other nodes pass through it (each pair's share when it has several).
+/// Parallel relationships are distinct paths. With `'both'` relationships
+/// are undirected and each pair counts once. With `samples`, only that many
+/// sources, spread evenly over the nodes in id order, are searched from and
+/// the scores are scaled up by nodes / samples.
+pub fn betweenness(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
+    const options = try betweennessOptions(executor, arguments);
+    const nodes = try participants(executor, options.label);
+    const count = nodes.ids.len;
+    if (count == 0) return;
+    const allocator = executor.allocator;
+    const adjacency = try betweennessAdjacency(executor, nodes, options);
+
+    const score = try allocator.alloc(f64, count);
+    @memset(score, 0);
+    const distance = try allocator.alloc(f64, count);
+    @memset(distance, std.math.inf(f64));
+    const paths = try allocator.alloc(f64, count);
+    @memset(paths, 0);
+    const dependency = try allocator.alloc(f64, count);
+    @memset(dependency, 0);
+    // Nodes in the order the search settles them: non-decreasing distance.
+    var order = try std.ArrayList(u32).initCapacity(allocator, count);
+    var queue = std.PriorityQueue(PositionEntry, void, nearestPositionFirst).empty;
+
+    const sources = @min(options.samples orelse count, count);
+    for (0..sources) |sample| {
+        // Evenly spread over the positions; every position when sources == count.
+        const source: u32 = @intCast(sample * count / sources);
+        order.clearRetainingCapacity();
+        distance[source] = 0;
+        if (options.weight == null) {
+            order.appendAssumeCapacity(source);
+            var head: usize = 0;
+            while (head < order.items.len) : (head += 1) {
+                const at = order.items[head];
+                for (adjacency.neighbour[adjacency.offsets[at]..adjacency.offsets[at + 1]]) |next| {
+                    if (distance[next] != std.math.inf(f64)) continue;
+                    distance[next] = distance[at] + 1;
+                    order.appendAssumeCapacity(next);
+                }
+            }
+        } else {
+            try queue.push(allocator, .{ .distance = 0, .position = source });
+            while (queue.pop()) |entry| {
+                if (entry.distance > distance[entry.position] or paths[entry.position] != 0) continue;
+                // Marks the node settled; the real count is set below.
+                paths[entry.position] = 1;
+                order.appendAssumeCapacity(entry.position);
+                const at = entry.position;
+                for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
+                    const next = adjacency.neighbour[slot];
+                    const candidate = entry.distance + adjacency.cost[slot];
+                    if (candidate >= distance[next]) continue;
+                    distance[next] = candidate;
+                    try queue.push(allocator, .{ .distance = candidate, .position = next });
+                }
+            }
+            for (order.items) |at| paths[at] = 0;
+        }
+
+        // Count shortest paths in settling order: every predecessor of a node
+        // is settled before it, since costs are above 0.
+        paths[source] = 1;
+        for (order.items) |at| {
+            for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
+                const next = adjacency.neighbour[slot];
+                if (distance[at] + adjacency.cost[slot] == distance[next]) paths[next] += paths[at];
+            }
+        }
+        // Accumulate dependencies in reverse order.
+        var index = order.items.len;
+        while (index > 0) {
+            index -= 1;
+            const at = order.items[index];
+            var sum: f64 = 0;
+            for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
+                const next = adjacency.neighbour[slot];
+                if (distance[at] + adjacency.cost[slot] == distance[next]) sum += paths[at] / paths[next] * (1 + dependency[next]);
+            }
+            dependency[at] = sum;
+            if (at != source) score[at] += sum;
+        }
+        for (order.items) |at| {
+            distance[at] = std.math.inf(f64);
+            paths[at] = 0;
+            dependency[at] = 0;
+        }
+    }
+
+    var scale: f64 = @as(f64, @floatFromInt(count)) / @as(f64, @floatFromInt(sources));
+    // Undirected: every pair was searched from both ends.
+    if (options.follow_out and options.follow_in) scale /= 2;
+    for (nodes.ids, score) |id, value| {
+        try emit.row(emit.context, &.{ .{ .node = id }, .{ .float = value * scale } });
+    }
+}

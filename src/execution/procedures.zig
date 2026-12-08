@@ -126,6 +126,7 @@ fn run(executor: *Executor, name: []const u8, arguments: []const Value, emit: Em
     if (std.mem.eql(u8, name, "algo.degree")) return algorithms.nodeDegree(executor, arguments, emit);
     if (std.mem.eql(u8, name, "algo.louvain")) return algorithms.louvain(executor, arguments, emit);
     if (std.mem.eql(u8, name, "algo.leiden")) return algorithms.leiden(executor, arguments, emit);
+    if (std.mem.eql(u8, name, "algo.betweenness")) return algorithms.betweenness(executor, arguments, emit);
     if (std.mem.eql(u8, name, "db.awaitIndexes")) {
         executor.fail(.invalid_expression, "db.awaitIndexes() runs on its own: CALL db.awaitIndexes([seconds]) as the whole query", .{});
         return error.InvalidExpression;

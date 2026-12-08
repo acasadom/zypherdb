@@ -671,6 +671,38 @@ does not. Neither uses randomness: nodes are visited in id order and ties go to 
 community, so the same graph always gives the same result. Unlike the other algorithms, these keep
 a weighted copy of the adjacency in memory (it grows with the number of relationships).
 
+```cypher
+CALL algo.betweenness({label: 'Person', type: 'KNOWS', direction: 'both'})
+YIELD node, score
+RETURN node.name, score ORDER BY score DESC LIMIT 10
+```
+
+`algo.betweenness` measures how much each node lies on the shortest paths between other nodes:
+for every pair of other nodes, a node gets the share of the pair's shortest paths that pass
+through it. It takes one optional map:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `label` | every node | only nodes with this label take part, as ends of a path or on it |
+| `type` | every type | only relationships of this type are crossed |
+| `direction` | `'out'` | `'out'`, `'in'` or `'both'`: which way a path may cross a relationship |
+| `weight` | none | the relationship property that holds the cost; without it every relationship costs 1 |
+| `samples` | every node | how many nodes to search from, an integer of at least 1 |
+
+There is one row per node that takes part, in node-id order; `score` is a float and is not
+normalised. With `'both'` relationships have no direction and each pair of nodes counts once.
+Parallel relationships are distinct paths, so a pair joined through them counts each one. A weight
+must be a number greater than 0: a relationship that has no such property, or has a zero, negative
+or non-numeric one, is an error (0 is refused because a cycle of zero cost would give a pair
+infinitely many shortest paths). Every relationship between nodes that take part is checked.
+
+The exact result runs one search from every node, so its time grows with nodes times
+relationships. `samples` searches from that many nodes only, spread evenly over the nodes in id
+order (the same nodes every time), and multiplies the scores by the number of nodes divided by
+`samples`, so they estimate the exact ones. A `samples` as large as the number of nodes, or
+larger, gives the exact result. Like Louvain and Leiden, it keeps a copy of the adjacency in memory
+(it grows with the number of relationships), since every search reads all of it.
+
 ## EXPLAIN and PROFILE
 
 `EXPLAIN query` returns the plan of the query without running it; `PROFILE query` runs the query
