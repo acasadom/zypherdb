@@ -43,6 +43,8 @@ pub const StorageError = engine.Error || error{
     /// A node id above `layout.max_node_id`: ids appear as signed integers
     /// (`id(n)`, algorithm results), so a larger one could not be shown.
     NodeIdTooLarge,
+    /// Every node id up to `layout.max_node_id` has been handed out.
+    NodeIdsExhausted,
 };
 
 /// The node records read in a read transaction, kept as the views the engine

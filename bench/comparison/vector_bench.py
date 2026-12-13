@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import statistics
+import tempfile
 import time
 
 import numpy as np
@@ -224,9 +225,17 @@ def main():
     extra = vectors(args.writes, args.dimensions, args.data, seed=9)
     truth = exact_nearest(data, queries)
 
-    shutil.rmtree(args.dir, ignore_errors=True)
-    os.makedirs(args.dir)
-    engine = ENGINES[args.engine](args.dir, args)
+    # A fresh directory of our own inside --dir: nothing already there is touched.
+    os.makedirs(args.dir, exist_ok=True)
+    work = tempfile.mkdtemp(prefix=f"{args.engine}-", dir=args.dir)
+    try:
+        run(args, work, data, queries, extra, truth)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run(args, work, data, queries, extra, truth):
+    engine = ENGINES[args.engine](work, args)
     emit({"engine": args.engine, "vectors": args.vectors, "dimensions": args.dimensions, "data": args.data})
 
     for phase in ("load", "build"):

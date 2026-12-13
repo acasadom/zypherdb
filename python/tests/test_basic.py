@@ -53,6 +53,19 @@ def test_node_id_above_signed_range_is_refused(db):
     assert db.query("MATCH (n:Edge) RETURN id(n)") == [[2**63 - 1]]
 
 
+def test_top_node_id_leaves_create_working(tmp_path):
+    path = str(tmp_path / "db")
+    db = Database(path)
+    db.add_node(2**63 - 1, "Edge")
+    db.query("CREATE (:Fresh)")
+    db.close()
+    db = Database(path)
+    db.query("CREATE (:Fresh)")
+    ids = [row[0] for row in db.query("MATCH (n:Fresh) RETURN id(n)")]
+    assert len(set(ids)) == 2 and all(i < 2**63 - 1 for i in ids)
+    db.close()
+
+
 def test_edges(db):
     db.add_node(1, "Person")
     db.set_property(1, "name", "Keanu")

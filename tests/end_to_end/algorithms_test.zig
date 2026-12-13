@@ -388,6 +388,24 @@ test "a node id above 2^63 - 1 is refused at creation" {
     try testing.expect(!try g.hasNode(@as(u64, std.math.maxInt(i64)) + 1));
 }
 
+test "a caller-chosen top node id does not use up the ids below it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+
+    try g.addNode(std.math.maxInt(i64), "Edge");
+    const fresh = try g.allocateNodeId();
+    try testing.expect(fresh < std.math.maxInt(i64));
+    try g.addNode(fresh, "");
+
+    // Just below the top: the counter reaches the top id, which is taken.
+    try g.addNode(std.math.maxInt(i64) - 1, "");
+    try testing.expectError(error.NodeIdsExhausted, g.allocateNodeId());
+}
+
 test "id() and the algorithms refuse a stored id above 2^63 - 1 instead of crashing" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -529,6 +547,28 @@ test "betweenness splits a pair between its shortest paths, and parallel relatio
         &.{ string("a"), boolean(true) }, &.{ string("b"), boolean(true) },
         &.{ string("c"), boolean(true) }, &.{ string("d"), boolean(true) },
     });
+}
+
+test "betweenness stays finite and right when path counts pass f64's range" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // A chain whose every link is doubled: 2^1099 shortest paths end to end.
+    const count = 1100;
+    for (1..count + 1) |id| try g.addNode(id, "C");
+    for (1..count) |id| {
+        _ = try g.addEdge(id, id + 1, "R");
+        _ = try g.addEdge(id, id + 1, "R");
+    }
+    // Node k of the chain (from 0) lies on every path from the k before it to the rest.
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score WHERE id(node) = 551 RETURN abs(score / (550 * 549) - 1) < 1e-9", &.{&.{boolean(true)}});
+    try expectQuery(&ast, &g, "CALL algo.betweenness() YIELD node, score WHERE score <> score RETURN count(*)", &.{&.{int(0)}});
+    try expectQuery(&ast, &g, "CALL algo.betweenness({samples: 1}) YIELD node, score WHERE score <> score RETURN count(*)", &.{&.{int(0)}});
 }
 
 test "betweenness of a star's centre counts every pair of leaves" {

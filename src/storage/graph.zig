@@ -167,7 +167,10 @@ pub const Graph = struct {
         if (!try self.hasNode(id)) {
             try self.writeRecord(id, "");
             // A caller-chosen id is never handed out by `allocateNodeId` later.
-            if (id >= try self.nextNodeId()) try self.setNextNodeId(id +| 1);
+            // The counter never moves past `max_node_id`: the top id is
+            // skipped by `allocateNodeId` instead, so a caller-chosen top id
+            // does not use up the ids below it.
+            if (id >= try self.nextNodeId() and id < layout.max_node_id) try self.setNextNodeId(id + 1);
         }
         if (label.len > 0) try self.addLabel(id, label);
     }
@@ -255,8 +258,11 @@ pub const Graph = struct {
     }
 
     /// Allocates a fresh, never-used node id (persistent counter). O(log N).
+    /// Fails with `NodeIdsExhausted` once every id up to `max_node_id` is taken.
     pub fn allocateNodeId(self: *Graph) StorageError!NodeId {
         const next = try self.nextNodeId();
+        if (next > layout.max_node_id) return error.NodeIdsExhausted;
+        if (next == layout.max_node_id and try self.hasNode(next)) return error.NodeIdsExhausted;
         try self.setNextNodeId(next + 1);
         return next;
     }
