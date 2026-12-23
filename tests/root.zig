@@ -37,6 +37,7 @@ test {
     _ = @import("text/case_test.zig");
     _ = @import("text/query_test.zig");
     _ = @import("text/stemmer_test.zig");
+    _ = @import("query/nesting_test.zig");
     _ = @import("query/parser_test.zig");
     _ = @import("query/printer_test.zig");
     _ = @import("end_to_end/matching_test.zig");

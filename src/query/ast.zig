@@ -340,7 +340,16 @@ pub const Node = struct {
     /// Start of this node's children in `Ast.children`.
     first_child: Index,
     child_count: u32,
+    /// Levels of the subtree rooted here: 1 for a leaf, else one more than
+    /// its deepest child.
+    depth: u32,
 };
+
+/// The deepest syntax tree a statement may have, and the deepest the parser
+/// recurses. Later passes and execution recurse over the tree, so deeper
+/// nesting would overflow small thread stacks (1 MiB holds about 330 levels
+/// of nested lists, the costliest kind).
+pub const max_depth = 256;
 
 pub const Ast = struct {
     allocator: Allocator,
@@ -378,12 +387,15 @@ pub const Ast = struct {
     pub fn addNode(self: *Ast, node_kind: NodeKind, payload: Data, children: []const Index) Allocator.Error!Index {
         const first_child: Index = @intCast(self.children.items.len);
         try self.children.appendSlice(self.allocator, children);
+        var deepest_child: u32 = 0;
+        for (children) |child| deepest_child = @max(deepest_child, self.nodes.items[child].depth);
         const index: Index = @intCast(self.nodes.items.len);
         try self.nodes.append(self.allocator, .{
             .kind = node_kind,
             .data = payload,
             .first_child = first_child,
             .child_count = @intCast(children.len),
+            .depth = deepest_child + 1,
         });
         return index;
     }

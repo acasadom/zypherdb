@@ -50,6 +50,14 @@
 
 ### Fixed
 
+- **A deeply nested query no longer crashes the process.** A query such as `RETURN` followed by
+  20,000 nested parentheses, 20,000 `NOT`s or a chain of 20,000 `+` terms overflowed the stack
+  and killed the whole process (a segmentation fault in Python). A statement may now nest at
+  most 256 levels deep; a deeper one fails with a parse error (`ParseError` in Python), `the
+  statement is nested too deeply (more than 256 levels)`. This also rejects chains of more than
+  about 250 `OR` or `+` terms, which used to run: use `x IN [a, b, …]` for long lists of
+  alternatives. See "Nesting depth" in `docs/guide/cypher.md`.
+
 - **A node id above 2^63 - 1 no longer aborts the process.** `add_node` accepted any 64-bit
   id, and `RETURN id(n)` on such a node killed the process. Creating one is now refused
   (`ValueError` in Python, `ZYPHERDB_TOO_LARGE` in C). In a database that already holds one,
