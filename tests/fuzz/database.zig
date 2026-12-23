@@ -75,18 +75,20 @@ fn failure(err: anyerror) Allocator.Error!Outcome {
 }
 
 /// A hash of every record and key of the database, read in its own
-/// transaction, without the engine's catalog of its tables.
+/// transaction, without the engine's catalog of its tables, nor the values
+/// of vector index versions (see `comparedValue`).
 pub fn digest(self: *Database) !u64 {
     var hasher = std.hash.Wyhash.init(0);
-    inline for (.{ KeyValueStore.scanAll, KeyValueStore.scanNodes, KeyValueStore.scanRelationships }) |scan| {
+    inline for (.{ KeyValueStore.scanAll, KeyValueStore.scanNodes, KeyValueStore.scanRelationships }, 0..) |scan, table| {
         var iterator = try scan(&self.store);
         defer iterator.deinit();
         while (try iterator.next()) |entry| {
             if (isTableCatalogEntry(entry.key)) continue;
+            const value = comparedValue(table, entry.key, entry.value);
             hasher.update(std.mem.asBytes(&entry.key.len));
             hasher.update(entry.key);
-            hasher.update(std.mem.asBytes(&entry.value.len));
-            hasher.update(entry.value);
+            hasher.update(std.mem.asBytes(&value.len));
+            hasher.update(value);
         }
         hasher.update("|");
     }
@@ -103,7 +105,7 @@ pub fn entries(self: *Database, arena: Allocator) !std.ArrayList(Pair) {
         while (try iterator.next()) |entry| {
             if (isTableCatalogEntry(entry.key)) continue;
             const key = try std.mem.concat(arena, u8, &.{ &.{@as(u8, table)}, entry.key });
-            try list.append(arena, .{ .key = key, .value = try arena.dupe(u8, entry.value) });
+            try list.append(arena, .{ .key = key, .value = try arena.dupe(u8, comparedValue(table, entry.key, entry.value)) });
         }
     }
     return list;
@@ -148,6 +150,16 @@ pub fn printDifference(self: *Database, twin: *Database, arena: Allocator, out: 
             },
         }
     }
+}
+
+/// The part of an entry's value that databases with the same contents
+/// share. A vector index version (vector_index.zig) is the id of the
+/// engine's write transaction that last wrote the index, and the engine
+/// counts transactions that change nothing the fuzzers see (libmdbx's
+/// opening of a database is one): its key is compared, its value is not.
+fn comparedValue(comptime table: usize, key: []const u8, value: []const u8) []const u8 {
+    if (table == 0 and zypherdb.vector.index.isVersionKey(key)) return "";
+    return value;
 }
 
 /// An entry the engine keeps in the main table for one of its other tables
