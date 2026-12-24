@@ -180,6 +180,14 @@ The literals are:
 | `COUNT { pattern [WHERE cond] }`, `COUNT { query }` | the number of matches of the pattern, or of rows of the subquery (the same forms as `EXISTS`); an integer per row, not an aggregate |
 | `$name` | a parameter |
 
+### Nesting depth
+
+A statement nests at most 256 levels deep. Each bracket, `NOT`, sign and operator of a chain
+(`a OR b OR c` is two levels) is a level, a `CALL { }` subquery is two, and the clause around an
+expression takes a few. A deeper statement is a parse error (`ParseError` in Python): `the
+statement is nested too deeply`. For a long list of alternatives, write `x IN [a, b, c, …]`
+instead of `x = a OR x = b OR …`.
+
 ## Functions
 
 Function names are case-insensitive. A function returns `null` when given a `null` argument,

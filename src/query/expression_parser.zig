@@ -17,6 +17,8 @@ const ParseError = @import("parser.zig").ParseError;
 const TokenKind = @import("lexer.zig").TokenKind;
 
 pub fn parseExpression(self: *Parser) ParseError!Index {
+    try self.enterNesting();
+    defer self.leaveNesting();
     return parseOr(self);
 }
 
@@ -54,6 +56,8 @@ pub fn parseAnd(self: *Parser) ParseError!Index {
 pub fn parseNot(self: *Parser) ParseError!Index {
     if (self.atKeyword("NOT")) {
         _ = self.advance();
+        try self.enterNesting();
+        defer self.leaveNesting();
         const operand = try parseNot(self);
         return self.ast.addNode(.unary_operation, .{ .unary_operator = .not_ }, &.{operand});
     }
@@ -166,18 +170,21 @@ fn parsePower(self: *Parser) ParseError!Index {
 /// A sign before an operand. `-` directly before an integer literal is part
 /// of the literal, so the most negative integer is writable.
 fn parseUnary(self: *Parser) ParseError!Index {
-    if (self.at(.plus)) {
-        _ = self.advance();
-        return parseUnary(self);
-    }
-    if (self.at(.minus)) {
-        _ = self.advance();
-        if (self.at(.integer)) return parseIntegerLiteral(self, true);
-        if (self.at(.float)) return parseFloatLiteral(self, true);
-        const operand = try parseUnary(self);
-        return self.ast.addNode(.unary_operation, .{ .unary_operator = .negate }, &.{operand});
+    if (self.at(.plus) or self.at(.minus)) {
+        try self.enterNesting();
+        defer self.leaveNesting();
+        return parseSign(self);
     }
     return parsePrimary(self);
+}
+
+/// The sign at the next token and its operand.
+fn parseSign(self: *Parser) ParseError!Index {
+    if (self.advance().kind == .plus) return parseUnary(self);
+    if (self.at(.integer)) return parseIntegerLiteral(self, true);
+    if (self.at(.float)) return parseFloatLiteral(self, true);
+    const operand = try parseUnary(self);
+    return self.ast.addNode(.unary_operation, .{ .unary_operator = .negate }, &.{operand});
 }
 
 /// An integer literal token: decimal, `0x` hexadecimal or `0o` octal.

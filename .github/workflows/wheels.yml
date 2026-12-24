@@ -11,6 +11,11 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      macos:
+        description: Build and test the macOS wheels on a pull request too
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -22,20 +27,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The platforms to build and test. GitHub's hosted macOS runners are often unavailable for hours,
+  # which left every pull request with cancelled wheel jobs, so a pull request of its own builds no
+  # macOS wheels (ci.yml still tests on macOS). Pushes to main, releases (publish.yml) and
+  # real-use.yml build them all: a caller passes on its pull_request event, hence the macos input.
+  platforms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        env:
+          SKIP_MACOS: ${{ github.event_name == 'pull_request' && !inputs.macos }}
+        run: |
+          linux='{"name":"linux-x86_64","os":"ubuntu-24.04","arch":"x64"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","arch":"arm64"}'
+          # macos-15-intel: GitHub's last Intel macOS image (an x64 Python under Rosetta on arm64
+          # runners lacks the Homebrew libraries it links).
+          macos='{"name":"macos-arm64","os":"macos-latest","arch":"arm64"},{"name":"macos-x86_64","os":"macos-15-intel","arch":"x64"}'
+          windows='{"name":"windows-x86_64","os":"windows-latest","arch":"x64"}'
+          if [ "$SKIP_MACOS" = true ]; then
+            echo "list=[$linux,$windows]" >> "$GITHUB_OUTPUT"
+          else
+            echo "list=[$linux,$macos,$windows]" >> "$GITHUB_OUTPUT"
+          fi
+
   wheel:
-    name: wheel (${{ matrix.name }})
+    name: wheel (${{ matrix.platform.name }})
+    needs: platforms
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x86_64, os: ubuntu-24.04, arch: x64 }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, arch: arm64 }
-          - { name: macos-arm64, os: macos-latest, arch: arm64 }
-          # GitHub's last Intel macOS image (an x64 Python under Rosetta on arm64 runners lacks
-          # the Homebrew libraries it links).
-          - { name: macos-x86_64, os: macos-15-intel, arch: x64 }
-          - { name: windows-x86_64, os: windows-latest, arch: x64 }
-    runs-on: ${{ matrix.os }}
+        platform: ${{ fromJSON(needs.platforms.outputs.list) }}
+    runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 20
     env:
       # A stalled Zig cache download gives up after 2 minutes, not the default
@@ -57,7 +81,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
-          architecture: ${{ matrix.arch }}
+          architecture: ${{ matrix.platform.arch }}
 
       - name: Build the wheel
         run: |
@@ -74,7 +98,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.name }}
+          name: wheel-${{ matrix.platform.name }}
           path: dist/*.whl
           if-no-files-found: error
 
@@ -107,20 +131,14 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: test (${{ matrix.name }}, Python ${{ matrix.python }})
-    needs: wheel
+    name: test (${{ matrix.platform.name }}, Python ${{ matrix.python }})
+    needs: [platforms, wheel]
     strategy:
       fail-fast: false
       matrix:
-        name: [linux-x86_64, linux-aarch64, macos-arm64, macos-x86_64, windows-x86_64]
+        platform: ${{ fromJSON(needs.platforms.outputs.list) }}
         python: ["3.10", "3.14"]
-        include:
-          - { name: linux-x86_64, os: ubuntu-24.04, arch: x64 }
-          - { name: linux-aarch64, os: ubuntu-24.04-arm, arch: arm64 }
-          - { name: macos-arm64, os: macos-latest, arch: arm64 }
-          - { name: macos-x86_64, os: macos-15-intel, arch: x64 }
-          - { name: windows-x86_64, os: windows-latest, arch: x64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     timeout-minutes: 20
     defaults:
       run:
@@ -131,11 +149,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-          architecture: ${{ matrix.arch }}
+          architecture: ${{ matrix.platform.arch }}
 
       - uses: actions/download-artifact@v4
         with:
-          name: wheel-${{ matrix.name }}
+          name: wheel-${{ matrix.platform.name }}
           path: dist
 
       # The file, not the name: by name, pip may take the release on PyPI over the wheel built.

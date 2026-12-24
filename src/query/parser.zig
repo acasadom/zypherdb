@@ -14,6 +14,7 @@ const NodeKind = @import("ast.zig").NodeKind;
 const EdgeDirection = @import("ast.zig").EdgeDirection;
 const EdgePatternData = @import("ast.zig").EdgePatternData;
 const ExplainMode = @import("ast.zig").ExplainMode;
+const max_depth = @import("ast.zig").max_depth;
 const Diagnostic = @import("../diagnostics.zig").Diagnostic;
 const lexer = @import("lexer.zig");
 const call_parser = @import("call_parser.zig");
@@ -29,7 +30,19 @@ pub const ParseError = lexer.LexError;
 
 /// Parses `src` into `ast` and returns the root `query` node index. On error,
 /// `diagnostic` (if non-null) is populated with a message and byte offset.
+/// A statement nested deeper than `max_depth` is an error.
 pub fn parse(ast: *Ast, src: []const u8, diagnostic: ?*Diagnostic) ParseError!Index {
+    const root = try parseStatement(ast, src, diagnostic);
+    if (ast.node(root).depth > max_depth) {
+        if (diagnostic) |d| d.set(.parse, 0, nested_too_deeply, .{});
+        return error.UnexpectedToken;
+    }
+    return root;
+}
+
+const nested_too_deeply = std.fmt.comptimePrint("the statement is nested too deeply (more than {d} levels)", .{max_depth});
+
+fn parseStatement(ast: *Ast, src: []const u8, diagnostic: ?*Diagnostic) ParseError!Index {
     var tokens = try tokenize(ast.allocator, src, diagnostic);
     defer tokens.deinit(ast.allocator);
 
@@ -61,6 +74,8 @@ pub const Parser = struct {
     /// Parsing a WHERE predicate, where a pattern is an expression
     /// (`WHERE (a)-->(b)`).
     in_where: bool = false,
+    /// Recursive parse calls under way (`enterNesting`).
+    nesting: u32 = 0,
 
     pub fn peek(self: *const Parser) Token {
         return self.tokens[self.pos];
@@ -95,6 +110,21 @@ pub const Parser = struct {
 
     pub fn fail(self: *Parser, comptime fmt: []const u8, args: anytype) void {
         if (self.diagnostic) |d| d.set(.parse, self.peek().pos, fmt, args);
+    }
+
+    /// Counts one level of recursion, failing past `max_depth`, so that
+    /// deeply nested input (`((((...))))`) is an error, not a stack
+    /// overflow. Pair with `leaveNesting`.
+    pub fn enterNesting(self: *Parser) ParseError!void {
+        if (self.nesting == max_depth) {
+            self.fail(nested_too_deeply, .{});
+            return error.UnexpectedToken;
+        }
+        self.nesting += 1;
+    }
+
+    pub fn leaveNesting(self: *Parser) void {
+        self.nesting -= 1;
     }
 
     pub fn expect(self: *Parser, kind: TokenKind) ParseError!void {
@@ -261,6 +291,8 @@ pub const Parser = struct {
 
     /// A sequence of clauses, as a `query` node.
     pub fn parseClauses(self: *Parser, sequence: ClauseSequence) ParseError!Index {
+        try self.enterNesting();
+        defer self.leaveNesting();
         var clauses = std.ArrayList(Index).empty;
         defer clauses.deinit(self.ast.allocator);
 
@@ -443,6 +475,8 @@ pub const Parser = struct {
 
     /// `FOREACH (x IN list | clause ...)`, the clauses all updating ones.
     fn parseForeachClause(self: *Parser) ParseError!Index {
+        try self.enterNesting();
+        defer self.leaveNesting();
         _ = self.advance(); // FOREACH
         try self.expect(.left_paren);
         const variable_name = try self.internIdentifier();
