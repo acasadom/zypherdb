@@ -408,3 +408,16 @@ test "connections that never introduce themselves cannot keep a replica out" {
     const states = bench.master.replicaStates(&buffer);
     try testing.expectEqual(master_node.ReplicaState.Phase.streaming, states[0].phase);
 }
+
+test "a copy, which holds the whole database, is its owner's only" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var bench: Bench = undefined;
+    try bench.init(512 << 20);
+    defer bench.deinit();
+    try putKeys(&bench.store, 0, 10);
+    _ = try master_node.makeCopy(testing.io, &bench.store, bench.copies_directory, 99);
+    var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "{s}/copy-99", .{bench.copies_directory});
+    const stat = try std.Io.Dir.cwd().statFile(testing.io, path, .{});
+    try testing.expectEqual(@as(std.posix.mode_t, 0), stat.permissions.toMode() & 0o077);
+}

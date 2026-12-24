@@ -104,7 +104,7 @@ test "a replica of this master is ready to forward writes; any other is refused"
     var other = id;
     other[0] +%= 1;
     const refused = [_]struct { protocol.WriterHello, protocol.Refusal }{
-        .{ .{ .database_id = id, .token = "another token" }, .token },
+        .{ .{ .database_id = id, .token = "another token, as long" }, .token },
         .{ .{ .database_id = other, .token = token }, .database_id },
         .{ .{ .protocol_version = protocol.version + 1, .database_id = id, .token = token }, .protocol_version },
     };

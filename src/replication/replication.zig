@@ -27,6 +27,7 @@ const Forwarder = forwarder_module.Forwarder;
 const Instant = @import("clock.zig").Instant;
 const sockets = @import("sockets.zig");
 const KeyValueStore = @import("../storage/key_value_store.zig").KeyValueStore;
+const contract = @import("../storage/engine/contract.zig");
 const Signal = @import("clock.zig").Signal;
 const network_module = @import("network.zig");
 
@@ -45,6 +46,10 @@ pub const copies_directory_name = "replication-copies";
 /// replication holds locked: one process runs it; the others opened with a
 /// role stand by to take over.
 pub const lock_file_name = "replication.lock";
+
+/// The fewest bytes a token may have: the token is the key of every
+/// conversation, and anyone who recorded one can try guesses offline.
+pub const min_token_length = 16;
 
 /// How often a process standing by tries to take over replication.
 pub const takeover_interval_ns = 200 * std.time.ns_per_ms;
@@ -181,11 +186,12 @@ pub const Replication = struct {
     /// Stores shared from `store` from now on tell replication of their
     /// commits (a master's) or refuse writes (a replica's), as `store`
     /// does: deinit them before `stop`, which lets `store` go on alone.
-    /// Fails with `TokenRequired` on an empty token: it would serve anyone,
-    /// in clear.
+    /// Fails with `TokenTooShort` on a token shorter than
+    /// `min_token_length`: an empty one would serve anyone, and a short one
+    /// can be guessed against a recorded conversation.
     pub fn start(allocator: Allocator, store: *KeyValueStore, path: []const u8, role: Role) !*Replication {
         switch (role) {
-            inline else => |either| if (either.token.len == 0) return error.TokenRequired,
+            inline else => |either| if (either.token.len < min_token_length) return error.TokenTooShort,
         }
         const self = try allocator.create(Replication);
         errdefer allocator.destroy(self);
@@ -561,5 +567,5 @@ fn writeString(json: *Io.Writer, string: []const u8) Io.Writer.Error!void {
 fn openLockFile(io: Io, path: []const u8) !Io.File {
     var buffer: [std.fs.max_path_bytes]u8 = undefined;
     const lock_path = try std.fmt.bufPrint(&buffer, "{s}/" ++ lock_file_name, .{path});
-    return Io.Dir.cwd().createFile(io, lock_path, .{ .truncate = false });
+    return Io.Dir.cwd().createFile(io, lock_path, .{ .truncate = false, .permissions = contract.file_permissions });
 }

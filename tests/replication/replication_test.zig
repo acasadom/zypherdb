@@ -197,14 +197,14 @@ test "a replica told the wrong token keeps asking, says why, and follows once th
     const address = serving.address(&address_buffer).?;
     const following = try Replication.start(testing.allocator, &replica, pathOf(&replica_path), .{ .replica = .{
         .master_address = address,
-        .token = "another token",
+        .token = "another token, as long",
     } });
     defer following.stop();
     try expectRefused(.token, following, &replica);
 
     // The same address, now with the replica's token.
     serving.stop();
-    serving = try Replication.start(testing.allocator, &master, pathOf(&master_path), .{ .master = .{ .address = address, .token = "another token" } });
+    serving = try Replication.start(testing.allocator, &master, pathOf(&master_path), .{ .master = .{ .address = address, .token = "another token, as long" } });
     defer serving.stop();
     try testing.expect(following.waitFor(&replica, try commit(&master, "written"), patience));
     try testing.expectEqual(null, (try following.status(&replica, &.{})).replica.last_refusal);
@@ -274,21 +274,27 @@ test "a side that encrypts and one that does not are refused, and the replica sa
     try expectRefusal(.encryption, .{ .address = "127.0.0.1:0", .token = token, .encrypted = false }, true, token);
 }
 
-test "replication does not start without a token, encrypted or not" {
+test "replication does not start without a token of 16 bytes, encrypted or not" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var path = std.mem.zeroes([256]u8);
     var store = try open(&tmp, "database", &path);
     defer store.deinit();
 
-    try testing.expectError(error.TokenRequired, Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "" } }));
-    try testing.expectError(error.TokenRequired, Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "", .encrypted = false } }));
-    try testing.expectError(error.TokenRequired, Replication.start(testing.allocator, &store, pathOf(&path), .{ .replica = .{ .master_address = "127.0.0.1:1", .token = "" } }));
-    try testing.expectError(error.TokenRequired, Replication.start(testing.allocator, &store, pathOf(&path), .{ .replica = .{ .master_address = "127.0.0.1:1", .token = "", .encrypted = false } }));
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "" } }));
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "", .encrypted = false } }));
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .replica = .{ .master_address = "127.0.0.1:1", .token = "" } }));
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .replica = .{ .master_address = "127.0.0.1:1", .token = "", .encrypted = false } }));
+    // One byte short.
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "fifteen bytes.." } }));
+    try testing.expectError(error.TokenTooShort, Replication.start(testing.allocator, &store, pathOf(&path), .{ .replica = .{ .master_address = "127.0.0.1:1", .token = "fifteen bytes..", .encrypted = false } }));
+    // Exactly enough.
+    const replication = try Replication.start(testing.allocator, &store, pathOf(&path), .{ .master = .{ .address = "127.0.0.1:0", .token = "sixteen bytes..." } });
+    replication.stop();
 }
 
 test "a wrong token in clear is refused in clear" {
-    try expectRefusal(.token, .{ .address = "127.0.0.1:0", .token = token, .encrypted = false }, false, "another token");
+    try expectRefusal(.token, .{ .address = "127.0.0.1:0", .token = token, .encrypted = false }, false, "another token, as long");
 }
 
 /// Waits until `replication`, on `store`, runs replication (no longer stands by).

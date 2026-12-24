@@ -48,6 +48,20 @@
   paths. Rows come in node-id order and scores are not normalised. Memory grows with the number
   of relationships, since the algorithm keeps a copy of the adjacency.
 
+### Changed
+
+- **Replication needs a token of at least 16 bytes.** The token is the key of every
+  conversation, and anyone who recorded one can try guesses offline, so a short one is now
+  refused when the database opens: `ValueError` in Python, `NULL` from
+  `zypherdb_open_replicated` in C. Before, any token that was not empty was taken. If yours is
+  shorter, give master and replicas a new one: they must hold the same token.
+- **The files of a new database are readable by their owner only.** The database and its lock
+  files, the copies a master makes for its replicas and `replication.lock` are created with mode
+  `0600` instead of `0644`, so other users of the machine can no longer read the data. The umask
+  can only narrow this. Files that already exist keep their mode: `chmod 600` them if other
+  users must not read them. Processes of other users can no longer open a new database; to share
+  one, change its modes yourself.
+
 ### Fixed
 
 - **A deeply nested query no longer crashes the process.** A query such as `RETURN` followed by

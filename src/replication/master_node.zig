@@ -28,6 +28,7 @@ const forwarded_writes = @import("forwarded_writes.zig");
 const master = @import("master.zig");
 const Graph = @import("../storage/graph.zig").Graph;
 const KeyValueStore = @import("../storage/key_value_store.zig").KeyValueStore;
+const contract = @import("../storage/engine/contract.zig");
 
 const log = std.log.scoped(.replication);
 
@@ -119,7 +120,7 @@ pub fn makeCopy(io: Io, store: *KeyValueStore, copies_directory: []const u8, num
     const path = try copies.path(&path_buffer, copies_directory, number);
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(io, copies_directory);
-    const file = try cwd.createFile(io, path, .{});
+    const file = try cwd.createFile(io, path, .{ .permissions = contract.file_permissions });
     defer file.close(io);
     errdefer copies.delete(io, copies_directory, number);
     var buffer: [64 << 10]u8 = undefined;

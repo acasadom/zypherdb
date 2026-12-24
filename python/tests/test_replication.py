@@ -130,7 +130,7 @@ def wait_for_refusal(replica):
 
 
 def test_a_replica_told_the_wrong_token_keeps_asking_and_says_why(master, tmp_path):
-    with Database(str(tmp_path / "replica"), replicate_from=address_of(master), token="another") as replica:
+    with Database(str(tmp_path / "replica"), replicate_from=address_of(master), token="another, as long token") as replica:
         status = wait_for_refusal(replica)
         assert status["last_refusal"] == "token"
         assert status["halted"] is None
@@ -172,7 +172,7 @@ def test_a_master_name_with_no_address_is_refused_when_opening(tmp_path):
 
 def test_replication_writes_nothing_to_stderr(tmp_path, capfd):
     with Database(str(tmp_path / "master"), serve="127.0.0.1:0", token=TOKEN) as db:
-        with Database(str(tmp_path / "refused"), replicate_from=address_of(db), token="another") as refused:
+        with Database(str(tmp_path / "refused"), replicate_from=address_of(db), token="another, as long token") as refused:
             wait_for_refusal(refused)
         with Database(str(tmp_path / "replica"), replicate_from=address_of(db), token=TOKEN) as replica:
             db.query("CREATE ()")
@@ -242,8 +242,10 @@ def test_a_database_opened_but_never_written_can_become_a_replica(master, tmp_pa
 
 
 def test_the_role_needs_a_token_and_only_one_role(tmp_path):
-    with pytest.raises(ValueError, match="token"):
+    with pytest.raises(ValueError, match="at least 16 bytes"):
         Database(str(tmp_path / "db"), serve="127.0.0.1:0")
+    with pytest.raises(ValueError, match="at least 16 bytes"):
+        Database(str(tmp_path / "db"), serve="127.0.0.1:0", token="fifteen bytes..")
     with pytest.raises(ValueError, match="not both"):
         Database(str(tmp_path / "db"), serve="127.0.0.1:0", replicate_from="127.0.0.1:1", token=TOKEN)
 
