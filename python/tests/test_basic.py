@@ -5,6 +5,7 @@ Requires the shared library: run `zig build` first, then
 """
 
 import math
+import os
 import time
 
 import pytest
@@ -536,3 +537,18 @@ def test_table_procedures(db):
         db.query("CALL test.city(true, 1)")
     with pytest.raises(ZypherDBError):
         db.query("CALL test.city YIELD city RETURN city", name="Ana", id=1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no file modes")
+def test_the_files_of_a_database_are_its_owners_only(tmp_path):
+    previous = os.umask(0o022)
+    try:
+        path = tmp_path / "db"
+        with Database(str(path), serve="127.0.0.1:0", token="a long random secret") as db:
+            db.query("CREATE ()")
+            files = [entry for entry in path.iterdir() if entry.is_file()]
+            assert files
+            for entry in files:
+                assert entry.stat().st_mode & 0o077 == 0, entry.name
+    finally:
+        os.umask(previous)

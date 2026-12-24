@@ -17,6 +17,8 @@ _U64_MAX = 2**64 - 1
 
 _DURABILITY = {"full": 0, "relaxed": 1, "deferred": 2}
 _TEMPORALS = {"python": 0, "iso": 1}
+# Mirrors `min_token_length` in src/replication/replication.zig.
+_MIN_TOKEN_BYTES = 16
 
 
 def _check_node_id(id: int) -> int:
@@ -198,7 +200,8 @@ class Database:
         gets a copy of the master's database, then each change committed
         there, reconnecting on its own, and refuses writes. Either needs
         `token`, the secret master and replicas share. The conversation is
-        encrypted with it, and it never travels, so it must be hard to guess.
+        encrypted with it, and it never travels, so it must be hard to guess
+        (at least 16 bytes in UTF-8).
         `encrypted=False`, on the master and on its replicas alike, sends the
         token and the data in clear: only on a trusted network or a tunnel.
         While another process runs replication on the
@@ -220,8 +223,8 @@ class Database:
         if serve is not None and replicate_from is not None:
             raise ValueError("a database either serves replicas or replicates from a master, not both")
         role = (0, serve) if serve is not None else (1, replicate_from) if replicate_from is not None else None
-        if role is not None and not token:
-            raise ValueError("replication needs a token")
+        if role is not None and len((token or "").encode()) < _MIN_TOKEN_BYTES:
+            raise ValueError(f"replication needs a token of at least {_MIN_TOKEN_BYTES} bytes in UTF-8")
         if name is not None and replicate_from is None:
             raise ValueError("only a replica has a name")
         if forward_writes and replicate_from is None:

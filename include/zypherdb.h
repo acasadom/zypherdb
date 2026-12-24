@@ -76,7 +76,7 @@ typedef struct zypherdb_statement zypherdb_statement;
 zypherdb_context *zypherdb_open(const char *path, size_t path_len);
 zypherdb_context *zypherdb_open_with_durability(const char *path, size_t path_len, int durability);
 int zypherdb_sync(zypherdb_context *context);
-/* Opens with a replication role. The token may not be empty. With encrypted the conversation is
+/* Opens with a replication role. The token needs at least 16 bytes. With encrypted the conversation is
  * encrypted, the token its key; otherwise the token and the data go in clear: use a trusted network. Master and replicas
  * must agree. A replica's name
  * (NULL: the host's) shows in its master's status. A replica with forward_writes sends the statements

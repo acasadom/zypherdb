@@ -81,6 +81,13 @@ pub const Table = enum {
 /// A key and its value, both the engine's bytes (see the contract above).
 pub const Entry = struct { key: []const u8, value: []const u8 };
 
+/// The mode of the files a database creates: they hold all its data, so
+/// only their owner may read or write them (the umask may only narrow it).
+pub const file_mode = 0o600;
+
+/// `file_mode` for files made through `std.Io` (Windows has no modes).
+pub const file_permissions: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(file_mode) else .default_file;
+
 /// How much a commit waits for the disk.
 pub const Durability = enum {
     /// Each commit is on disk when it returns (the default).

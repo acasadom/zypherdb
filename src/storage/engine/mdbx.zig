@@ -65,7 +65,7 @@ pub const Environment = struct {
             .relaxed => c.MDBX_NOMETASYNC,
             .deferred => c.MDBX_SAFE_NOSYNC,
         };
-        if (c.mdbx_env_open(environment.?, c_path.ptr, c.MDBX_NOSTICKYTHREADS | durability_flags, 0o644) != c.MDBX_SUCCESS) return error.OpenFailed;
+        if (c.mdbx_env_open(environment.?, c_path.ptr, c.MDBX_NOSTICKYTHREADS | durability_flags, contract.file_mode) != c.MDBX_SUCCESS) return error.OpenFailed;
 
         var transaction: ?*c.MDBX_txn = null;
         if (c.mdbx_txn_begin(environment.?, null, c.MDBX_TXN_READWRITE, &transaction) != c.MDBX_SUCCESS) return error.OpenFailed;

@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 
 from zypherdb import Database  # noqa: E402
 
-TOKEN = "bench"
+TOKEN = "the benchmark token"
 READS = [
     ("point lookup", "MATCH (p:Person {id: $id}) RETURN p.name"),
     ("1 hop", "MATCH (p:Person {id: $id})-[:KNOWS]->(f) RETURN count(f)"),

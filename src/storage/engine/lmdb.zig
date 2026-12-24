@@ -50,7 +50,7 @@ pub const Environment = struct {
             .relaxed => c.MDB_NOMETASYNC,
             .deferred => c.MDB_NOSYNC,
         };
-        if (c.mdb_env_open(environment.?, c_path.ptr, c.MDB_NOTLS | durability_flags, 0o644) != 0) return error.OpenFailed;
+        if (c.mdb_env_open(environment.?, c_path.ptr, c.MDB_NOTLS | durability_flags, contract.file_mode) != 0) return error.OpenFailed;
         _ = dropDeadReadersOf(environment.?);
 
         var transaction: ?*c.MDB_txn = null;
