@@ -507,7 +507,9 @@ pub const MasterNode = struct {
         self.states_mutex.lockUncancelable(self.io);
         defer self.states_mutex.unlock(self.io);
         self.states_count = 0;
-        for (self.peers) |slot| {
+        // The replicas introduced first, then the connections not yet: those
+        // must not hide them.
+        for ([_]bool{ false, true }) |introducing| for (self.peers) |slot| {
             const peer = slot orelse continue;
             // A writer is told by its replica's state.
             const session = switch (peer.conversation) {
@@ -521,9 +523,10 @@ pub const MasterNode = struct {
                 // Not served: let go once told.
                 .refused => continue,
             };
+            if ((phase == .introducing) != introducing) continue;
             // Connections not introduced yet may be writers: at most
             // `max_replicas` are told.
-            if (self.states_count == self.states.len) break;
+            if (self.states_count == self.states.len) return;
             const state = &self.states[self.states_count];
             state.* = .{
                 .phase = phase,
@@ -537,7 +540,7 @@ pub const MasterNode = struct {
             @memcpy(state.name_buffer[0..state.name_length], session.name());
             @memcpy(state.address_buffer[0..state.address_length], peer.address_buffer[0..peer.address_length]);
             self.states_count += 1;
-        }
+        };
     }
 
     /// Moves `peer`'s conversation on at `now`: what it received, what to
@@ -656,16 +659,34 @@ pub const MasterNode = struct {
             } orelse return;
             const slot = for (self.peers) |*slot| {
                 if (slot.* == null) break slot;
-            } else {
-                log.warn("a replica was turned away: {d} connections are held already", .{self.peers.len});
+            } else self.oldestUnintroduced() orelse {
+                log.warn("a replica was turned away: {d} connections are held already, all introduced", .{self.peers.len});
                 connection.close();
                 continue;
             };
+            // Anyone reaching the port, with no token, could hold every
+            // slot with connections that never say hello: the oldest of
+            // those makes way, so a replica connecting gets its turn.
+            if (slot.*) |peer| {
+                log.info("a connection that never introduced itself made way for a new one", .{});
+                self.release(slot, peer);
+            }
             slot.* = self.newPeer(connection, now) catch {
                 connection.close();
                 continue;
             };
         }
+    }
+
+    /// The slot of the oldest connection still awaiting its hello, if any.
+    fn oldestUnintroduced(self: *MasterNode) ?*?*Peer {
+        var oldest: ?*?*Peer = null;
+        for (self.peers) |*slot| {
+            const peer = slot.* orelse continue;
+            if (peer.conversation != .replica or peer.conversation.replica.state != .awaiting_hello) continue;
+            if (oldest == null or peer.number < oldest.?.*.?.number) oldest = slot;
+        }
+        return oldest;
     }
 
     fn newPeer(self: *MasterNode, connection: Connection, now: Instant) !*Peer {

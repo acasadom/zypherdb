@@ -385,3 +385,26 @@ test "nothing is applied after a failure: the end of a change set does not pass 
     defer testing.allocator.free(value);
     try testing.expectEqualStrings("value", value);
 }
+
+test "connections that never introduce themselves cannot keep a replica out" {
+    var bench: Bench = undefined;
+    try bench.init(512 << 20);
+    defer bench.deinit();
+    try putKeys(&bench.store, 0, 10);
+    // Anyone reaching the port, with no token, holds every connection the
+    // master keeps, and sends nothing.
+    const net = bench.net.network();
+    var idle: [2 * max_replicas]network.Connection = undefined;
+    for (&idle) |*connection| connection.* = try net.connect(master_address);
+    defer for (idle) |connection| connection.close();
+    try bench.settle();
+    _ = try bench.addReplica(64 << 20);
+    try bench.pass(heartbeat_ns);
+    try bench.makeCopies();
+    try bench.pass(heartbeat_ns);
+    try bench.expectCaughtUp();
+    // The replica served is told first, whatever connections wait.
+    var buffer: [max_replicas]master_node.ReplicaState = undefined;
+    const states = bench.master.replicaStates(&buffer);
+    try testing.expectEqual(master_node.ReplicaState.Phase.streaming, states[0].phase);
+}

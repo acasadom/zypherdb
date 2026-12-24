@@ -58,6 +58,13 @@
   about 250 `OR` or `+` terms, which used to run: use `x IN [a, b, …]` for long lists of
   alternatives. See "Nesting depth" in `docs/guide/cypher.md`.
 
+- **Idle connections to a master no longer keep its replicas out.** Anyone who could reach the
+  master's port, with no token, could open a few dozen TCP connections and send nothing: they
+  held every connection the master keeps, and a replica stayed `connecting` for as long as they
+  were reopened. When the master is full, the oldest connection that has not introduced itself
+  now makes way for the new one; replicas already served are never dropped. The replicas the
+  master lists in its replication status now come before connections still being introduced.
+
 - **A node id above 2^63 - 1 no longer aborts the process.** `add_node` accepted any 64-bit
   id, and `RETURN id(n)` on such a node killed the process. Creating one is now refused
   (`ValueError` in Python, `ZYPHERDB_TOO_LARGE` in C). In a database that already holds one,
