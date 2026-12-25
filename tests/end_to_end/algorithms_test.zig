@@ -349,6 +349,15 @@ test "dijkstra uses the weight property and builds the path to a target" {
         \\MATCH (s:P {n: 'a'}), (t:P {n: 'c'}) CALL algo.dijkstra({source: s, target: t, weight: 'cost'}) YIELD node, distance, path
         \\RETURN node.n, distance, length(path), [n IN nodes(path) | n.n]
     , &.{&.{ string("c"), float(5), int(2), .{ .list = &.{ string("a"), string("b"), string("c") } } }});
+    // One search per row: each path outlives the search that found it.
+    try expectQuery(&ast, &g,
+        \\MATCH (s:P) WHERE s.n IN ['a', 'b'] MATCH (t:P {n: 'c'})
+        \\CALL algo.dijkstra({source: s, target: t, weight: 'cost'}) YIELD path
+        \\RETURN s.n, [r IN relationships(path) | type(r)] ORDER BY s.n
+    , &.{
+        &.{ string("a"), .{ .list = &.{ string("ROAD"), string("ROAD") } } },
+        &.{ string("b"), .{ .list = &.{string("ROAD")} } },
+    });
     // A target that cannot be reached gives no row.
     try expectQuery(&ast, &g,
         \\MATCH (s:P {n: 'a'}), (t:P {n: 'z'}) CALL algo.dijkstra({source: s, target: t}) YIELD node
@@ -404,6 +413,27 @@ test "a caller-chosen top node id does not use up the ids below it" {
     // Just below the top: the counter reaches the top id, which is taken.
     try g.addNode(std.math.maxInt(i64) - 1, "");
     try testing.expectError(error.NodeIdsExhausted, g.allocateNodeId());
+}
+
+test "a database whose node id counter went past 2^63 - 1 still creates nodes" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+
+    // What 0.3.0 left after `add_node(2**63 + 5)`: the node, and the counter
+    // just past it.
+    const above: u64 = @as(u64, std.math.maxInt(i64)) + 5;
+    try g.addNode(7, "");
+    try store.putNode(above, "");
+    var counter: [8]u8 = undefined;
+    std.mem.writeInt(u64, &counter, above + 1, .big);
+    try store.put("!", &counter);
+
+    try testing.expectEqual(@as(u64, 8), try g.allocateNodeId());
+    try testing.expectEqual(@as(u64, 9), try g.allocateNodeId());
 }
 
 test "id() and the algorithms refuse a stored id above 2^63 - 1 instead of crashing" {
@@ -614,6 +644,24 @@ test "betweenness with weights uses the cheapest paths and splits ties" {
     try expectQuery(&ast, &g, "CALL algo.betweenness({type: 'R'}) YIELD node, score RETURN node.n, score", &.{
         &.{ string("a"), float(0) }, &.{ string("b"), float(1) }, &.{ string("c"), float(0) },
     });
+}
+
+test "betweenness refuses a weight too small to change a distance" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    // 1.0 + 1e-17 == 1.0: b and c would sit at the same distance with a
+    // shortest-path relationship each way between them.
+    try expectQuery(&ast, &g,
+        \\CREATE (a:P), (b:P), (c:P),
+        \\       (a)-[:R {w: 1}]->(b)-[:R {w: 1e-17}]->(c)-[:R {w: 1e-17}]->(b)
+    , &.{});
+    try expectQueryError(&ast, &g, "CALL algo.betweenness({weight: 'w'}) YIELD node, score RETURN node, score", error.InvalidExpression);
 }
 
 test "betweenness leaves out nodes without the label, and the paths through them" {

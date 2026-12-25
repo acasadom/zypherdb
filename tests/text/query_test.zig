@@ -63,3 +63,22 @@ test "malformed queries say what is wrong" {
     try expectInvalid("title:");
     try expectInvalid("a^x");
 }
+
+test "groups nested past 256 deep are refused, not a stack overflow" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const deep = 10_000;
+    try expectInvalid(try nested(a, deep));
+    // 256 deep still parses.
+    _ = try parse(a, try nested(a, 256));
+}
+
+/// `a` inside `depth` groups.
+fn nested(allocator: std.mem.Allocator, depth: usize) ![]const u8 {
+    var text = std.ArrayList(u8).empty;
+    try text.appendNTimes(allocator, '(', depth);
+    try text.append(allocator, 'a');
+    try text.appendNTimes(allocator, ')', depth);
+    return text.items;
+}

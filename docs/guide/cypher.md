@@ -186,7 +186,8 @@ A statement nests at most 256 levels deep. Each bracket, `NOT`, sign and operato
 (`a OR b OR c` is two levels) is a level, a `CALL { }` subquery is two, and the clause around an
 expression takes a few. A deeper statement is a parse error (`ParseError` in Python): `the
 statement is nested too deeply`. For a long list of alternatives, write `x IN [a, b, c, …]`
-instead of `x = a OR x = b OR …`.
+instead of `x = a OR x = b OR …`. Groups in a full-text query and in a regular expression (`=~`)
+nest at most 256 deep too.
 
 ## Functions
 
@@ -702,7 +703,9 @@ normalised. With `'both'` relationships have no direction and each pair of nodes
 Parallel relationships are distinct paths, so a pair joined through them counts each one. A weight
 must be a number greater than 0: a relationship that has no such property, or has a zero, negative
 or non-numeric one, is an error (0 is refused because a cycle of zero cost would give a pair
-infinitely many shortest paths). Every relationship between nodes that take part is checked.
+infinitely many shortest paths). A weight so small next to a path's length that adding it does not
+change the distance is refused for the same reason. Every relationship between nodes that take
+part is checked.
 
 The exact result runs one search from every node, so its time grows with nodes times
 relationships. `samples` searches from that many nodes only, spread evenly over the nodes in id

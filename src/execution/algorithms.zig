@@ -244,7 +244,12 @@ const Reached = struct {
 /// settled) is not looked at.
 pub fn dijkstra(executor: *Executor, arguments: []const Value, emit: Emit) ExecutionError!void {
     const options = try dijkstraOptions(executor, arguments);
-    const allocator = executor.allocator;
+    // The search state lives only for this call: a query that runs it once
+    // per row does not keep every search's state until it ends. Only the
+    // path it emits is copied to the query's allocator.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const allocator = scratch.allocator();
     if (!try takesPart(executor, options.source, options.label)) return;
     if (options.target) |target| {
         if (!try takesPart(executor, target, options.label)) return;
@@ -300,14 +305,17 @@ pub fn dijkstra(executor: *Executor, arguments: []const Value, emit: Emit) Execu
     if (options.target) |target| {
         const reached = (seen.get(target) orelse return) orelse return;
         if (!reached.settled) return;
+        const kept = executor.allocator;
         var path_nodes = std.ArrayList(u64).empty;
         var path_relationships = std.ArrayList(Relationship).empty;
         var at = target;
-        try path_nodes.append(allocator, at);
+        try path_nodes.append(kept, at);
         while (seen.get(at).?.?.step) |step| {
-            try path_relationships.append(allocator, step.relationship);
+            var relationship = step.relationship;
+            relationship.edge_type = try kept.dupe(u8, relationship.edge_type);
+            try path_relationships.append(kept, relationship);
             at = step.from;
-            try path_nodes.append(allocator, at);
+            try path_nodes.append(kept, at);
         }
         std.mem.reverse(u64, path_nodes.items);
         std.mem.reverse(Relationship, path_relationships.items);
@@ -1054,6 +1062,12 @@ pub fn betweenness(executor: *Executor, arguments: []const Value, emit: Emit) Ex
                 for (adjacency.offsets[at]..adjacency.offsets[at + 1]) |slot| {
                     const next = adjacency.neighbour[slot];
                     const candidate = entry.distance + adjacency.cost[slot];
+                    // A weight lost to rounding works as a zero cost, which
+                    // could count paths around a cycle (see the zero check).
+                    if (candidate == entry.distance) {
+                        executor.fail(.invalid_expression, "a weight '{s}' is too small next to the path lengths for algo.betweenness() to tell the distances apart", .{options.weight.?});
+                        return error.InvalidExpression;
+                    }
                     if (candidate >= distance[next]) continue;
                     distance[next] = candidate;
                     try queue.push(allocator, .{ .distance = candidate, .position = next });

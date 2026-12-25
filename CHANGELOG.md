@@ -43,7 +43,8 @@
   options are optional: `label` and `type` limit the nodes and relationships that take part,
   `direction` is `'out'` (default), `'in'` or `'both'` (no direction, each pair counts once),
   and `weight` names a relationship property with its cost (greater than 0; without it every
-  relationship costs 1). `samples` searches from that many nodes only, chosen the same way every
+  relationship costs 1; a weight too small to change a distance it is added to is refused as
+  well). `samples` searches from that many nodes only, chosen the same way every
   time, and scales the scores to estimate the exact ones. Parallel relationships are distinct
   paths. Rows come in node-id order and scores are not normalised. Memory grows with the number
   of relationships, since the algorithm keeps a copy of the adjacency.
@@ -70,19 +71,25 @@
   most 256 levels deep; a deeper one fails with a parse error (`ParseError` in Python), `the
   statement is nested too deeply (more than 256 levels)`. This also rejects chains of more than
   about 250 `OR` or `+` terms, which used to run: use `x IN [a, b, …]` for long lists of
-  alternatives. See "Nesting depth" in `docs/guide/cypher.md`.
+  alternatives. See "Nesting depth" in `docs/guide/cypher.md`. The same holds for a full-text
+  query (`db.index.fulltext.queryNodes`) and a regular expression (`=~`), which may nest groups
+  at most 256 deep: a deeper one is refused as an invalid query or expression.
 
 - **Idle connections to a master no longer keep its replicas out.** Anyone who could reach the
   master's port, with no token, could open a few dozen TCP connections and send nothing: they
   held every connection the master keeps, and a replica stayed `connecting` for as long as they
-  were reopened. When the master is full, the oldest connection that has not introduced itself
-  now makes way for the new one; replicas already served are never dropped. The replicas the
-  master lists in its replication status now come before connections still being introduced.
+  were reopened. Now one address may hold at most half of those connections before it has
+  introduced itself, and when the master is full, the oldest connection that has not introduced
+  itself makes way for the new one, once it has had a heartbeat interval (`heartbeat_ns`, 1 s by
+  default) to do so. Replicas already served are never dropped, and new connections cannot drop
+  a replica in the middle of its introduction. The replicas the master lists in its replication
+  status now come before connections still being introduced.
 
 - **A node id above 2^63 - 1 no longer aborts the process.** `add_node` accepted any 64-bit
   id, and `RETURN id(n)` on such a node killed the process. Creating one is now refused
   (`ValueError` in Python, `ZYPHERDB_TOO_LARGE` in C). In a database that already holds one,
-  `id(n)` fails with an error instead.
+  `id(n)` fails with an error instead, and `CREATE` goes on giving new nodes ids below the
+  limit.
 
 ## 0.3.0 — 2026-11-21
 
