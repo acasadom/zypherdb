@@ -421,3 +421,35 @@ test "a copy, which holds the whole database, is its owner's only" {
     const stat = try std.Io.Dir.cwd().statFile(testing.io, path, .{});
     try testing.expectEqual(@as(std.posix.mode_t, 0), stat.permissions.toMode() & 0o077);
 }
+
+test "connections opened during a replica's handshake do not drop it" {
+    var bench: Bench = undefined;
+    try bench.init(512 << 20);
+    defer bench.deinit();
+    try putKeys(&bench.store, 0, 10);
+    const net = bench.net.network();
+    // The replica connects and the master takes the connection, before
+    // the replica has said hello.
+    const replica = try bench.addReplica(64 << 20);
+    replica.node.step(bench.clock.time);
+    try stepMaster(&bench);
+    // Anyone reaching the port, with no token, opens connections faster
+    // than a hello comes back.
+    var idle: [4 * max_replicas]network.Connection = undefined;
+    for (&idle) |*connection| connection.* = try net.connect(master_address);
+    defer for (idle) |connection| connection.close();
+    try stepMaster(&bench);
+    try bench.settle();
+    try bench.makeCopies();
+    try bench.pass(heartbeat_ns);
+    try bench.expectCaughtUp();
+}
+
+/// One step of the master on what is ready now.
+fn stepMaster(bench: *Bench) !void {
+    var buffer: [network.max_watched]Watched = undefined;
+    const watched = bench.master.watch(&buffer);
+    try bench.net.network().wait(watched, null);
+    bench.master.ready(watched);
+    bench.master.step(bench.clock.time);
+}

@@ -286,3 +286,33 @@ test "=~ matches a whole string against a regular expression" {
     try expectQueryError(&ast, &g, "RETURN 'a' =~ '(a'", error.InvalidExpression);
     try expectQueryError(&ast, &g, "RETURN 'aa' =~ '(a)\\\\1'", error.InvalidExpression);
 }
+
+test "=~ refuses groups nested past 256 deep instead of overflowing the stack" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [256]u8 = undefined;
+    var store = try openStore(&tmp, &path_buffer);
+    defer store.deinit();
+    var g = Graph.init(&store, testing.allocator);
+    var ast = Ast.init(testing.allocator);
+    defer ast.deinit();
+    const deep = 10_000;
+    const too_deep = try matchNested(deep);
+    defer testing.allocator.free(too_deep);
+    try expectQueryError(&ast, &g, too_deep, error.InvalidExpression);
+    const allowed = try matchNested(256);
+    defer testing.allocator.free(allowed);
+    try expectQuery(&ast, &g, allowed, &.{&.{.{ .boolean = true }}});
+}
+
+/// `RETURN 'a' =~ '…'` with the pattern `a` inside `depth` groups.
+fn matchNested(depth: usize) ![]u8 {
+    var text = std.ArrayList(u8).empty;
+    errdefer text.deinit(testing.allocator);
+    try text.appendSlice(testing.allocator, "RETURN 'a' =~ '");
+    try text.appendNTimes(testing.allocator, '(', depth);
+    try text.append(testing.allocator, 'a');
+    try text.appendNTimes(testing.allocator, ')', depth);
+    try text.append(testing.allocator, '\'');
+    return text.toOwnedSlice(testing.allocator);
+}

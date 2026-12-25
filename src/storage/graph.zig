@@ -260,11 +260,31 @@ pub const Graph = struct {
     /// Allocates a fresh, never-used node id (persistent counter). O(log N).
     /// Fails with `NodeIdsExhausted` once every id up to `max_node_id` is taken.
     pub fn allocateNodeId(self: *Graph) StorageError!NodeId {
-        const next = try self.nextNodeId();
+        var next = try self.nextNodeId();
+        // A database written before ids were capped may hold a counter past
+        // `max_node_id` (a caller-chosen id above it moved the counter there).
+        // Go back to just after the highest id below the cap: no id from
+        // there up to the cap has been used, so none is handed out twice.
+        if (next > layout.max_node_id) next = try self.firstIdAfterHighestBelowCap();
         if (next > layout.max_node_id) return error.NodeIdsExhausted;
         if (next == layout.max_node_id and try self.hasNode(next)) return error.NodeIdsExhausted;
         try self.setNextNodeId(next + 1);
         return next;
+    }
+
+    /// One past the highest node id below `max_node_id` (0 if there is none).
+    /// O(number of nodes below the cap); runs at most once per database,
+    /// since the counter it gives stays below the cap afterwards.
+    fn firstIdAfterHighestBelowCap(self: *Graph) StorageError!NodeId {
+        var iterator = try self.store.scanNodes();
+        defer iterator.deinit();
+        var first_free: NodeId = 0;
+        while (try iterator.next()) |entry| {
+            const id = std.mem.bytesToValue(NodeId, entry.key[0..@sizeOf(NodeId)]);
+            if (id >= layout.max_node_id) break;
+            first_free = id + 1;
+        }
+        return first_free;
     }
 
     /// The id `allocateNodeId` gives next.

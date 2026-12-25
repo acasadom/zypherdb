@@ -658,16 +658,13 @@ pub const MasterNode = struct {
                 log.warn("accepting a replica failed: {t}", .{err});
                 return;
             } orelse return;
-            const slot = for (self.peers) |*slot| {
-                if (slot.* == null) break slot;
-            } else self.oldestUnintroduced() orelse {
-                log.warn("a replica was turned away: {d} connections are held already, all introduced", .{self.peers.len});
+            var address_buffer: [network.max_address_bytes]u8 = undefined;
+            const host = hostOf(connection.peer(&address_buffer));
+            const slot = self.slotFor(host, now) orelse {
+                log.warn("a replica was turned away: {d} connections are held already, none free to give up", .{self.peers.len});
                 connection.close();
                 continue;
             };
-            // Anyone reaching the port, with no token, could hold every
-            // slot with connections that never say hello: the oldest of
-            // those makes way, so a replica connecting gets its turn.
             if (slot.*) |peer| {
                 log.info("a connection that never introduced itself made way for a new one", .{});
                 self.release(slot, peer);
@@ -679,15 +676,41 @@ pub const MasterNode = struct {
         }
     }
 
-    /// The slot of the oldest connection still awaiting its hello, if any.
-    fn oldestUnintroduced(self: *MasterNode) ?*?*Peer {
+    /// A slot for a new connection from `host`, at `now`: a free one, or one
+    /// whose connection never introduced itself, to give up; null: turn it
+    /// away. Anyone reaching the port, with no token, could otherwise hold
+    /// every slot with connections that never say hello. A connection is
+    /// given up only once it had `heartbeat_ns` to say hello, so one
+    /// flooding the port cannot drop a replica in the middle of its
+    /// handshake; introduced replicas and writers are never given up.
+    fn slotFor(self: *MasterNode, host: []const u8, now: Instant) ?*?*Peer {
+        var free: ?*?*Peer = null;
         var oldest: ?*?*Peer = null;
+        var oldest_of_host: ?*?*Peer = null;
+        var of_host: usize = 0;
         for (self.peers) |*slot| {
-            const peer = slot.* orelse continue;
+            const peer = slot.* orelse {
+                if (free == null) free = slot;
+                continue;
+            };
             if (peer.conversation != .replica or peer.conversation.replica.state != .awaiting_hello) continue;
+            const same_host = std.mem.eql(u8, hostOf(peer.address_buffer[0..peer.address_length]), host);
+            if (same_host) of_host += 1;
+            if (now -| peer.connected_at < self.options.heartbeat_ns) continue;
             if (oldest == null or peer.number < oldest.?.*.?.number) oldest = slot;
+            if (same_host and (oldest_of_host == null or peer.number < oldest_of_host.?.*.?.number)) oldest_of_host = slot;
         }
-        return oldest;
+        // One host may hold at most half the slots with connections not
+        // introduced yet: past that it gives up its own oldest, so it alone
+        // cannot keep other hosts' replicas out.
+        if (of_host >= self.options.max_replicas) return oldest_of_host;
+        return free orelse oldest;
+    }
+
+    /// The host of a peer's address: without its port, if it has one.
+    fn hostOf(peer_address: []const u8) []const u8 {
+        const colon = std.mem.lastIndexOfScalar(u8, peer_address, ':') orelse return peer_address;
+        return peer_address[0..colon];
     }
 
     fn newPeer(self: *MasterNode, connection: Connection, now: Instant) !*Peer {

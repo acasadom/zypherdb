@@ -160,6 +160,9 @@ const Node = union(enum) {
 
 const Flags = struct { case_insensitive: bool = false, dotall: bool = false };
 
+/// The deepest groups may nest: deeper ones would overflow the stack.
+const max_group_depth = 256;
+
 const Parser = struct {
     allocator: Allocator,
     codes: []const u21,
@@ -167,6 +170,9 @@ const Parser = struct {
     flags: Flags = .{},
     classes: std.ArrayList(Class) = .empty,
     problem: *Problem,
+    /// Groups open around `position`: each costs the parser and the
+    /// matcher a level of the stack.
+    depth: usize = 0,
 
     fn fail(self: *Parser, message: []const u8) CompileError {
         self.problem.* = .{ .message = message, .offset = self.position };
@@ -260,6 +266,9 @@ const Parser = struct {
     }
 
     fn parseGroup(self: *Parser) CompileError!?*const Node {
+        if (self.depth == max_group_depth) return self.fail("groups are nested more than 256 deep");
+        self.depth += 1;
+        defer self.depth -= 1;
         if (self.peek() == '?') {
             self.position += 1;
             const kind = self.peek() orelse return self.fail("unfinished group");

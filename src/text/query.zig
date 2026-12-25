@@ -49,11 +49,17 @@ pub fn parse(allocator: Allocator, text: []const u8, message: *[]const u8) Error
     return clauses;
 }
 
+/// The deepest groups may nest: deeper ones would overflow the stack.
+const max_group_depth = 256;
+
 const Parser = struct {
     allocator: Allocator,
     text: []const u8,
     position: usize = 0,
     message: *[]const u8,
+    /// Groups open around `position`: each costs the parser and the
+    /// search a level of the stack.
+    depth: usize = 0,
 
     fn fail(self: *Parser, message: []const u8) Error {
         self.message.* = message;
@@ -116,8 +122,11 @@ const Parser = struct {
         var clause: Clause = switch (self.text[self.position]) {
             '"' => .{ .kind = .{ .phrase = try self.parsePhrase() } },
             '(' => group: {
+                if (self.depth == max_group_depth) return self.fail("groups are nested more than 256 deep");
                 self.position += 1;
+                self.depth += 1;
                 const inner = try self.parseClauses(true);
+                self.depth -= 1;
                 if (self.position >= self.text.len or self.text[self.position] != ')') return self.fail("a '(' has no ')'");
                 self.position += 1;
                 break :group .{ .kind = .{ .group = inner } };
